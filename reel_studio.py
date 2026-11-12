@@ -129,8 +129,29 @@ FORMATOS = {
         "reglas": [("gancho", ["persona"]), ("1", ["producto_detalle", "unboxing"]), ("3", ["entrega_moto"]),
                    ("4", ["prueba_sonido", "unboxing"]), ("5", ["pago"]),
                    ("cta", ["producto_detalle", "persona", "otro"])]},
+    # El formato del reel que mejor ha funcionado (reel 26): día de entregas con reacciones reales, la voz de
+    # verdad manda y el gancho abre un bucle («…y mira su reacción») que se cierra más adelante. Sin tomas de pago.
+    "reacciones": {
+        "titulo": "Reacciones reales", "kicker": "ENTREGA", "gancho_ej": "Preguntó si servían para gaming…",
+        "promesa": "…y mira su reacción ↓",
+        "pasos": {"1": "Día de entregas", "2": "Primero lo prueba", "3": "La pregunta de siempre", "4": "Su reacción",
+                  "5": "Después paga"},
+        "estructura": "gancho (la reacción o la pregunta de un cliente, sin resolver) -> 1 Daniel a cámara: hoy hay "
+                      "entregas -> 2 llegada y el cliente lo prueba -> 3 la pregunta que hace el cliente -> "
+                      "4 su reacción al escucharlos (aquí se cierra el gancho) -> 5 «primero lo pruebas, después "
+                      "pagas» -> cta. Deja el sonido original en todo clip donde alguien habla. NUNCA uses tomas "
+                      "de pago, dinero, montos ni teléfonos.",
+        "nucleo": ["entrega_moto", "prueba_sonido"], "apoyo": ["persona", "producto_detalle"],
+        "ganchos": ["¿Pagarías unos audífonos sin escucharlos primero?",
+                    "POV: tus audífonos llegan en moto y los pruebas antes de pagar",
+                    "Preguntó si servían para gaming… y mira su reacción",
+                    "¿Miedo a que te estafen comprando audífonos online?"],
+        "reglas": [("gancho", ["prueba_sonido", "persona"]), ("1", ["persona", "entrega_moto"]),
+                   ("2", ["entrega_moto", "prueba_sonido"]), ("3", ["persona", "prueba_sonido"]),
+                   ("4", ["prueba_sonido"]), ("5", ["prueba_sonido", "entrega_moto"]),
+                   ("cta", ["persona", "producto_detalle", "entrega_moto"])]},
 }
-ORDEN_FORMATOS = ["unboxing", "review", "educativo", "entregas", "asi_compras"]
+ORDEN_FORMATOS = ["unboxing", "review", "educativo", "entregas", "asi_compras", "reacciones"]
 
 
 # Voz en off de respaldo cuando no hay modelo de texto (el modelo la escribe mucho mejor)
@@ -152,6 +173,9 @@ NARR_REGLAS = {
     "asi_compras": {"gancho": "¿Pagas antes y rezas que llegue?", "1": "Paso uno: eliges tu modelo.",
                     "2": "Paso dos: nos escribes.", "3": "Paso tres: vamos a ti, en moto.",
                     "4": "Paso cuatro: lo pruebas ahí mismo.", "5": "Y solo entonces, pagas.", "cta": "Comenta asesoría."},
+    "reacciones": {"gancho": "Mira su reacción.", "1": "Hoy fue día de entregas en moto.", "2": "Llegamos y lo prueba ahí mismo.",
+                   "3": "Esta es la pregunta que más nos hacen.", "4": "Y esta fue su reacción.",
+                   "5": "Primero lo pruebas. Después pagas.", "cta": "Comenta asesoría."},
 }
 
 
@@ -1325,6 +1349,10 @@ def hacer_guion(carpeta, cfg, log):
 
 
 # ---------------------------------------------------------------- textos de marca (PNG)
+# Área segura de un reel de Instagram en 1080x1920: fuera de ella la interfaz tapa el contenido (arriba el
+# buscador y la cámara; abajo el usuario, el caption y el audio; a la derecha, de media pantalla hacia abajo,
+# los botones de me gusta / comentar / compartir). Todo texto del reel va dentro.
+SEGURA = {"x0": 60, "x1": 1020, "y0": 250, "y1": 1500, "botones_x": 900, "botones_y": 1100}
 NEG, CARD, ORO, ORO2, HUESO, ROJO = (9, 8, 7), (12, 11, 9), (205, 168, 96), (226, 190, 114), (244, 241, 235), (255, 138, 107)
 FUENTES = {"SG.ttf": "https://github.com/google/fonts/raw/main/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf",
            "PJ.ttf": "https://github.com/google/fonts/raw/main/ofl/plusjakartasans/PlusJakartaSans%5Bwght%5D.ttf"}
@@ -1374,15 +1402,17 @@ def png_paso(num, titulo, dest, kicker="PASO"):
     im = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
     a, b = fuente("PJ.ttf", 30, 700), fuente("SG.ttf", 60, 700)
     w = max(d.textlength(f"{kicker} 0{num}", font=a), d.textlength(titulo, font=b)) + 120
-    d.rounded_rectangle((70, 230, 70 + w, 400), 30, fill=CARD + (235,), outline=ORO, width=3)
-    d.rectangle((70, 260, 78, 370), fill=ORO)
-    d.text((112, 262), f"{kicker} 0{num}", font=a, fill=ORO); d.text((112, 300), titulo, font=b, fill=HUESO)
+    y = SEGURA["y0"] + 10  # dentro del área segura de Instagram (arriba van el buscador y la cámara)
+    d.rounded_rectangle((70, y, 70 + w, y + 170), 30, fill=CARD + (235,), outline=ORO, width=3)
+    d.rectangle((70, y + 30, 78, y + 140), fill=ORO)
+    d.text((112, y + 32), f"{kicker} 0{num}", font=a, fill=ORO); d.text((112, y + 70), titulo, font=b, fill=HUESO)
     im.save(dest)
 
 
 def png_cta(dest):
     from PIL import Image, ImageDraw
-    W = 1080; im = Image.new("RGBA", (W, 1920), (0, 0, 0, 0)); d = ImageDraw.Draw(im); y0 = 1020
+    # y0 = 590: la tarjeta entera (590-1090) queda por encima de los botones y del caption de Instagram
+    W = 1080; im = Image.new("RGBA", (W, 1920), (0, 0, 0, 0)); d = ImageDraw.Draw(im); y0 = 590
     d.rounded_rectangle((90, y0, W - 90, y0 + 500), 40, fill=CARD + (240,), outline=ORO, width=3)
     pts = [(2, 12), (5, 12), (7, 6), (11, 20), (15, 2), (18, 12), (22, 12)]
     d.line([(W / 2 - 33 + x * 3, y0 + 40 + y * 3) for x, y in pts], fill=ORO, width=5, joint="curve")
@@ -1392,6 +1422,44 @@ def png_cta(dest):
     d.text((W / 2, y0 + 352), "Comenta ASESORÍA", font=fuente("SG.ttf", 52, 700), fill=NEG, anchor="mm")
     d.text((W / 2, y0 + 450), "o escríbenos al 0422-1609357", font=fuente("PJ.ttf", 38, 600), fill=HUESO, anchor="mm")
     im.save(dest)
+
+
+def png_texto(texto, dest, y, tam=64, tipo="SG.ttf"):
+    """Una caja de texto (subtítulo o frase de la voz en off) centrada en `y` píxeles, para el MP4. Nunca sale
+    del área segura: se parte en líneas de hasta 760 px (650 si baja a la altura de los botones) y se sube si tocara el borde."""
+    from PIL import Image, ImageDraw
+    W = 1080
+    im = Image.new("RGBA", (W, 1920), (0, 0, 0, 0)); d = ImageDraw.Draw(im); ft = fuente(tipo, tam, 700)
+    paso = round(tam * 1.25)
+    for maximo in (760, 2 * (SEGURA["botones_x"] - W // 2) - 70):  # si baja a la altura de los botones, más angosta
+        lineas, linea = [], ""
+        for p in texto.split():
+            if d.textlength((linea + " " + p).strip(), font=ft) > maximo and linea:
+                lineas.append(linea); linea = p
+            else:
+                linea = (linea + " " + p).strip()
+        lineas.append(linea)
+        ancho = max(d.textlength(l, font=ft) for l in lineas) + 64; alto = paso * len(lineas) + 36
+        y0 = min(max(y - alto / 2, SEGURA["y0"]), SEGURA["y1"] - alto - 1)
+        if y0 + alto <= SEGURA["botones_y"]:
+            break
+    d.rounded_rectangle(((W - ancho) / 2, y0, (W + ancho) / 2, y0 + alto), 26, fill=NEG + (165,))
+    for i, l in enumerate(lineas):
+        d.text((W / 2, y0 + 18 + paso / 2 + i * paso), l, font=ft, fill=(255, 255, 255), anchor="mm",
+               stroke_width=2, stroke_fill=NEG)
+    im.save(dest)
+    return dest
+
+
+def png_guia(dest):
+    """La guía del área segura (solo para la vista previa): se ve qué taparía Instagram."""
+    from PIL import Image, ImageDraw
+    im = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0)); d = ImageDraw.Draw(im); g = SEGURA
+    for caja in ((0, 0, 1080, g["y0"]), (0, g["y1"], 1080, 1920), (g["botones_x"], g["botones_y"], 1080, g["y1"])):
+        d.rectangle(caja, fill=(255, 60, 60, 70))
+    d.rectangle((g["x0"], g["y0"], g["x1"], g["y1"]), outline=(95, 200, 255, 230), width=4)
+    im.save(dest)
+    return dest
 
 
 # ---------------------------------------------------------------- 3. CapCut
@@ -1410,16 +1478,17 @@ def dimensiones(path):
     return (h, w) if rot % 180 == 90 else (w, h)
 
 
-def encuadre(path):
+def encuadre(path, recortar=False):
     """Cuánto ampliar para llenar el 9:16 sin bandas negras. Si habría que recortar demasiado (video horizontal),
-    devuelve None y se usa fondo desenfocado."""
+    devuelve None y se usa fondo desenfocado; con recortar=True (ajuste «recortar_horizontal», como los reels de
+    la cámara de casco) se amplía igual y se recorta al centro."""
     try:
         w, h = dimensiones(path)
     except Exception:
         return 1.0
     fit, cover = min(1080 / w, 1920 / h), max(1080 / w, 1920 / h)
     f = cover / fit
-    return round(f, 3) if f <= 1.6 else None
+    return round(f, 3) if f <= 1.6 or recortar else None
 
 
 def armar(carpeta, nombre, cfg, log):
@@ -1526,10 +1595,27 @@ Y_VOZ = -0.42
 Y_VOZ_ESCENA = -0.74
 
 
-def armar_sel(carpeta, sel, nombre, cfg, log):
-    import pycapcut as cc
-    from pycapcut import trange_seconds, tim
+# Dónde van los subtítulos de la voz real: «medio» (algo bajo el centro: se leen sin tapar la cara) o «abajo»
+# (la altura de siempre, la de la voz en off).
+Y_SUBS = {"medio": -0.104, "abajo": Y_VOZ}
+# Mientras está la tarjeta del CTA (590-1090 px), el subtítulo del medio baja justo debajo de ella: no se pisan.
+Y_SUB_CON_CTA = -0.29
 
+
+def y_px(transform_y):
+    """De la altura de CapCut (-1 abajo … 1 arriba) a píxeles del cuadro 1080x1920."""
+    return round(960 - transform_y * 960)
+
+
+def carpeta_reel(carpeta, nombre):
+    out = os.path.join(carpeta, "_reel_studio", re.sub(r"[^\w\-]+", "_", nombre))
+    os.makedirs(out, exist_ok=True)
+    return out
+
+
+def preparar_sel(carpeta, sel, nombre, log):
+    """Lo que TODA salida (CapCut o MP4) hace antes de armar: fusiona fragmentos ínfimos, vuelve a aplicar la
+    regla de la voz real (el guion puede venir editado a mano) y renderiza las escenas animadas."""
     sel, fusionados, saltados = fusionar_fragmentos(sel)
     if fusionados or saltados:
         log("error", f"«{nombre}»: {fusionados} fragmento(s) de menos de 0.25 s se fusionaron con el clip "
@@ -1539,73 +1625,69 @@ def armar_sel(carpeta, sel, nombre, cfg, log):
     except (OSError, ValueError):
         datos = {}
     sel = marcar_habla_sel(sel, datos)
-    sel = renderizar_escenas(carpeta, sel, nombre, log)
-    # Cada escena se prueba con pycapcut antes de crear el borrador: si su tramo no cabe en el .mp4 (ValueError) u
-    # otro fallo del archivo, se omite como una escena fallida (narración reubicada) en vez de tumbar todo el reel.
-    clips, malas = list(sel.get("clips", [])), set()
-    for i, c in enumerate(clips):
-        if es_escena(c):
-            try:
-                mat = cc.VideoMaterial(c["mp4"])
-                cc.VideoSegment(mat, trange_seconds(0, duration=c["segundos"]), volume=0)
-                clips[i] = dict(c, material=mat)
-            except Exception as e:
-                malas.add(i)
-                log("error", f"«{nombre}»: la escena «{c['escena']}» no se pudo poner en CapCut y se omite: {e}")
-    sel = sin_clips(dict(sel, clips=clips), malas)
-    if not sel.get("clips"):
-        raise RuntimeError(f"«{nombre}» no tiene clips.")
+    return renderizar_escenas(carpeta, sel, nombre, log)
+
+
+def tts_de(cfg, log):
+    """La función que genera la voz en off (texto, carpeta) -> WAV o None, o None si está apagada en los ajustes.
+    Si falla (sin internet, sin edge-tts) avisa UNA vez y el reel sigue sin esa voz."""
+    if not cfg.get("voz_tts"):
+        return None
+    import voz_tts
+    voz, avisado = cfg.get("voz_nombre") or voz_tts.VOZ, []
+
+    def tts(texto, carpeta):
+        wav = voz_tts.sintetizar(texto, carpeta, voz)
+        if wav is None and not avisado:
+            avisado.append(1)
+            log("error", "No pude generar la voz en off (¿sin internet o falta instalar edge-tts?). "
+                         "El reel sigue; en CapCut puedes aplicar Texto a voz a la pista «voz».")
+        return wav
+    return tts
+
+
+def linea_tiempo(carpeta, sel, nombre, cfg, tts=None):
+    """La línea de tiempo del reel, neutra: no sabe de CapCut ni de ffmpeg. La consumen los dos exportadores
+    (armar_sel -> borrador de CapCut; exportar_mp4 -> video final), así que lo que se ve y se oye es lo mismo
+    en ambos. Genera los PNG de marca y, si se pasa `tts`, el audio de cada frase de la voz en off.
+    Devuelve {"nombre", "out", "total", "clips", "overlays", "narracion", "subtitulos", "cues", "drop", "cta_ini"}."""
     fmt = FORMATOS.get(sel.get("formato"), FORMATOS["asi_compras"])
-    out = os.path.join(carpeta, "_reel_studio", re.sub(r"[^\w\-]+", "_", nombre)); os.makedirs(out, exist_ok=True)
-    script = cc.DraftFolder(cfg["drafts"]).create_draft(nombre, 1080, 1920, allow_replace=True)
-    script.add_track(cc.TrackType.video).add_track(cc.TrackType.video, "textos", relative_index=1)
-    script.add_track(cc.TrackType.video, "cta", relative_index=2)
-    script.add_track(cc.TrackType.text, "voz")
-    script.add_track(cc.TrackType.text, "subtitulos")
-
-    def overlay(png, start, dur, pista="textos"):
-        seg = cc.VideoSegment(png, trange_seconds(start, duration=dur))
-        f = min(0.3, dur / 4)
-        for t, a in ((0, 0.0), (f, 1.0), (dur - f, 1.0), (dur, 0.0)):
-            seg.add_keyframe(cc.KeyframeProperty.alpha, tim(f"{t}s"), a)
-        script.add_segment(seg, pista)
-
-    inicio, t, paso_visto = [], 0.0, set()
+    out = carpeta_reel(carpeta, nombre)
     voz = cfg.get("voz_en_off", True)
     narrados = {int(n["clip"]) for n in sel.get("narracion", [])}
+    clips, inicio, t = [], [], 0.0
     for i_clip, c in enumerate(sel["clips"]):
+        seg = c["segundos"]
         if es_escena(c):  # escena animada ya renderizada: pantalla completa, sin sonido, sin encuadre ni desenfoque
-            script.add_segment(cc.VideoSegment(c["material"], trange_seconds(t, duration=c["segundos"]), volume=0),
-                               "video")
-            inicio.append(t)
-            t += c["segundos"]
-            continue
-        path = os.path.join(carpeta, c["archivo"])
-        if c["foto"]:
-            path = foto_compatible(path)
-        esc = encuadre(path)  # llenar el 9:16: nada de bandas negras
-        if c["foto"]:
-            seg = cc.VideoSegment(path, trange_seconds(t, duration=c["segundos"]))
-            base = esc or 1.0
-            seg.add_keyframe(cc.KeyframeProperty.uniform_scale, tim(0), base)  # zoom lento: nada de fotos quietas
-            seg.add_keyframe(cc.KeyframeProperty.uniform_scale, tim(f"{c['segundos']}s"), round(base * 1.15, 3))
+            clips.append({"tipo": "escena", "path": c["mp4"], "inicio": t, "segundos": seg, "desde": 0.0, "vol": 0.0,
+                          "escala": 1.0, "material": c.get("material")})
         else:
-            # voz en off: el sonido original solo queda donde alguien dice algo clave (clip marcado «audio»)
-            vol = cfg["vol_clips"] if (c.get("audio") or not voz or i_clip not in narrados) else 0.0
-            seg = cc.VideoSegment(path, trange_seconds(t, duration=c["segundos"]), volume=vol,
-                                  source_timerange=trange_seconds(c["desde"], duration=c["segundos"]),
-                                  clip_settings=cc.ClipSettings(scale_x=esc, scale_y=esc) if esc and esc != 1.0 else None)
-        if esc is None:
-            seg.add_background_filling("blur", 0.375)
-        script.add_segment(seg, "video")
+            path = os.path.join(carpeta, c["archivo"])
+            if c["foto"]:
+                path = foto_compatible(path)
+            # llenar el 9:16: nada de bandas negras (None = horizontal: fondo desenfocado)
+            esc = encuadre(path, bool(cfg.get("recortar_horizontal")))
+            if c["foto"]:  # zoom lento: nada de fotos quietas
+                clips.append({"tipo": "foto", "path": path, "inicio": t, "segundos": seg, "desde": 0.0, "vol": 0.0,
+                              "escala": esc})
+            else:
+                # voz en off: el sonido original solo queda donde alguien dice algo clave (clip marcado «audio»)
+                vol = cfg["vol_clips"] if (c.get("audio") or not voz or i_clip not in narrados) else 0.0
+                clips.append({"tipo": "video", "path": path, "inicio": t, "segundos": seg, "desde": c["desde"],
+                              "vol": vol, "escala": esc})
         inicio.append(t)
-        t += c["segundos"]
+        t += seg
+
+    overlays = []
+
+    def overlay(png, start, dur, pista="textos"):
+        overlays.append({"png": png, "inicio": start, "dur": dur, "pista": pista})
 
     # Gancho (primer clip), chip de cada paso (primer clip del paso) y CTA (último clip)
     if not es_escena(sel["clips"][0]):
         png_gancho(sel["gancho"], sel.get("promesa", ""), g := os.path.join(out, "gancho.png"))
-        overlay(g, 0, min(4.0, sel["clips"][0]["segundos"]))
-    cues = []
+        overlay(g, 0, min(4.0, sel["clips"][0]["segundos"]), "gancho")
+    cues, paso_visto = [], set()
     for i, c in enumerate(sel["clips"]):
         p = c.get("paso", "")
         if p in fmt["pasos"] and p not in paso_visto and i > 0:
@@ -1632,16 +1714,10 @@ def armar_sel(carpeta, sel, nombre, cfg, log):
         png_cta(cta := os.path.join(out, "cta.png"))
         overlay(cta, cta_ini, fin - cta_ini, "cta")
 
-    # Narración como texto: en CapCut -> seleccionar los textos de la pista "voz" -> Texto a voz -> Nandez.
-    # Sobre video real va donde siempre; si toca una escena o coincide en tiempo con un subtítulo, baja a la
-    # franja libre de abajo (las plantillas dejan y ≈ 1540-1920 sin contenido). Nunca se sale de su clip:
-    # si se pasara, cortaría encima del texto de otro clip.
-    estilo = cc.TextStyle(size=7, bold=True, color=(0.94, 0.93, 0.91), align=1, auto_wrapping=True)
     tramos_escena = [(inicio[i], inicio[i] + c["segundos"]) for i, c in enumerate(sel["clips"]) if es_escena(c)]
-
-    # Subtítulos de la voz real: en los clips que suenan (sin voz en off encima) se escribe lo que la persona
-    # dice, en trozos cortos y grandes. Se omiten donde ya hay narración para no poner dos textos a la vez.
-    estilo_sub = cc.TextStyle(size=10, bold=True, color=(1, 1, 1), align=1, auto_wrapping=True)
+    # Subtítulos automáticos de la voz real: en los clips que suenan (sin voz en off encima) se escribe lo que la
+    # persona dice, en trozos cortos y grandes. Se omiten donde ya hay narración para no poner dos textos a la vez.
+    y_sub = Y_SUBS.get(cfg.get("subs_pos"), Y_VOZ)
     subt = []
     for i, c in enumerate(sel["clips"]):
         if es_escena(c) or c.get("foto") or (voz and i in narrados):
@@ -1651,7 +1727,10 @@ def armar_sel(carpeta, sel, nombre, cfg, log):
                 continue
             subt.append((inicio[i] + a, min(dur, c["segundos"] - a), texto))
 
-    fin_ocupado = 0.0
+    # Narración (voz en off). Sobre video real va donde siempre; si toca una escena o chocaría con un subtítulo,
+    # baja a la franja libre de abajo. El TEXTO nunca se sale de su clip (cortaría encima del texto de otro);
+    # el AUDIO suena entero y la frase siguiente espera a que termine.
+    narr, fin_ocupado = [], 0.0
     for n in sel.get("narracion", []):
         base = inicio[int(n["clip"])]
         fin_clip = base + sel["clips"][int(n["clip"])]["segundos"]
@@ -1660,23 +1739,105 @@ def armar_sel(carpeta, sel, nombre, cfg, log):
         dur = min(dur, fin_clip - start)
         if dur <= 0 or start + dur > t:
             continue
-        sobre = any(a < start + dur and start < b for a, b in tramos_escena)
-        sobre = sobre or any(a < start + dur and start < a + b for a, b, _ in subt)  # subt: (inicio, duración)
-        script.add_segment(cc.TextSegment(n["texto"], trange_seconds(start, duration=dur), style=estilo,
+        wav = tts(n["texto"], os.path.join(out, "voz")) if tts else None
+        try:
+            dur_voz = duracion(wav) if wav else 0.0
+        except (OSError, ValueError):
+            wav, dur_voz = None, 0.0
+        sobre_escena = any(a < start + dur and start < b for a, b in tramos_escena)
+        choca = y_sub == Y_VOZ and any(a < start + dur and start < a + b for a, b, _ in subt)  # subt: (inicio, duración)
+        narr.append({"texto": n["texto"], "inicio": start, "dur": dur, "sobre_escena": sobre_escena,
+                     "y": Y_VOZ_ESCENA if (sobre_escena or choca) else Y_VOZ, "wav": wav, "dur_voz": dur_voz})
+        fin_ocupado = start + max(dur, dur_voz) + 0.1
+
+    drop = next((inicio[i] for i, c in enumerate(sel["clips"]) if c.get("paso") == "3"), t / 3)
+    return {"nombre": nombre, "out": out, "total": t, "clips": clips, "overlays": overlays, "narracion": narr,
+            "subtitulos": [{"inicio": s, "dur": d, "texto": x,
+                            "y": Y_SUB_CON_CTA if y_sub > Y_SUB_CON_CTA and any(
+                                o["pista"] == "cta" and o["inicio"] < s + d and s < o["inicio"] + o["dur"]
+                                for o in overlays) else y_sub} for s, d, x in subt],
+            "cues": cues, "drop": drop, "cta_ini": cta_ini}
+
+
+def armar_sel(carpeta, sel, nombre, cfg, log):
+    """Exportador a CapCut: escribe la línea de tiempo como un borrador que CapCut abre como propio."""
+    import pycapcut as cc
+    from pycapcut import trange_seconds, tim
+
+    sel = preparar_sel(carpeta, sel, nombre, log)
+    # Cada escena se prueba con pycapcut antes de crear el borrador: si su tramo no cabe en el .mp4 (ValueError) u
+    # otro fallo del archivo, se omite como una escena fallida (narración reubicada) en vez de tumbar todo el reel.
+    clips, malas = list(sel.get("clips", [])), set()
+    for i, c in enumerate(clips):
+        if es_escena(c):
+            try:
+                mat = cc.VideoMaterial(c["mp4"])
+                cc.VideoSegment(mat, trange_seconds(0, duration=c["segundos"]), volume=0)
+                clips[i] = dict(c, material=mat)
+            except Exception as e:
+                malas.add(i)
+                log("error", f"«{nombre}»: la escena «{c['escena']}» no se pudo poner en CapCut y se omite: {e}")
+    sel = sin_clips(dict(sel, clips=clips), malas)
+    if not sel.get("clips"):
+        raise RuntimeError(f"«{nombre}» no tiene clips.")
+    plan = linea_tiempo(carpeta, sel, nombre, cfg, tts_de(cfg, log))
+    t = plan["total"]
+    script = cc.DraftFolder(cfg["drafts"]).create_draft(nombre, 1080, 1920, allow_replace=True)
+    script.add_track(cc.TrackType.video).add_track(cc.TrackType.video, "textos", relative_index=1)
+    script.add_track(cc.TrackType.video, "cta", relative_index=2)
+    script.add_track(cc.TrackType.text, "voz")
+    script.add_track(cc.TrackType.text, "subtitulos")
+
+    for c in plan["clips"]:
+        tr = trange_seconds(c["inicio"], duration=c["segundos"])
+        if c["tipo"] == "escena":
+            script.add_segment(cc.VideoSegment(c["material"], tr, volume=0), "video")
+            continue
+        esc = c["escala"]
+        if c["tipo"] == "foto":
+            seg = cc.VideoSegment(c["path"], tr)
+            base = esc or 1.0
+            seg.add_keyframe(cc.KeyframeProperty.uniform_scale, tim(0), base)
+            seg.add_keyframe(cc.KeyframeProperty.uniform_scale, tim(f"{c['segundos']}s"), round(base * 1.15, 3))
+        else:
+            seg = cc.VideoSegment(c["path"], tr, volume=c["vol"],
+                                  source_timerange=trange_seconds(c["desde"], duration=c["segundos"]),
+                                  clip_settings=cc.ClipSettings(scale_x=esc, scale_y=esc) if esc and esc != 1.0 else None)
+        if esc is None:
+            seg.add_background_filling("blur", 0.375)
+        script.add_segment(seg, "video")
+
+    for o in plan["overlays"]:
+        seg = cc.VideoSegment(o["png"], trange_seconds(o["inicio"], duration=o["dur"]))
+        f = min(0.3, o["dur"] / 4)
+        # lo que abre el reel entra ya visible: el primer cuadro es la portada en Instagram
+        for x, a in ((0, 1.0 if o["inicio"] < 0.01 else 0.0), (f, 1.0), (o["dur"] - f, 1.0), (o["dur"], 0.0)):
+            seg.add_keyframe(cc.KeyframeProperty.alpha, tim(f"{x}s"), a)
+        script.add_segment(seg, "cta" if o["pista"] == "cta" else "textos")
+
+    # Narración como texto en la pista «voz». Si la voz en off ya se generó (ajuste «voz_tts»), su audio va en la
+    # pista «voz_audio» y el texto queda de subtítulo; si no, en CapCut: seleccionar esos textos -> Texto a voz.
+    estilo = cc.TextStyle(size=7, bold=True, color=(0.94, 0.93, 0.91), align=1, auto_wrapping=True)
+    estilo_sub = cc.TextStyle(size=10, bold=True, color=(1, 1, 1), align=1, auto_wrapping=True)
+    for n in plan["narracion"]:
+        script.add_segment(cc.TextSegment(n["texto"], trange_seconds(n["inicio"], duration=n["dur"]), style=estilo,
                                           background=cc.TextBackground(color="#090807", alpha=0.6, round_radius=0.3),
-                                          clip_settings=cc.ClipSettings(
-                                              transform_y=Y_VOZ_ESCENA if sobre else Y_VOZ)), "voz")
-        fin_ocupado = start + dur + 0.1
-    for s, d, texto in subt:
-        script.add_segment(cc.TextSegment(texto, trange_seconds(s, duration=d), style=estilo_sub,
+                                          clip_settings=cc.ClipSettings(transform_y=n["y"])), "voz")
+    for s in plan["subtitulos"]:
+        script.add_segment(cc.TextSegment(s["texto"], trange_seconds(s["inicio"], duration=s["dur"]), style=estilo_sub,
                                           background=cc.TextBackground(color="#090807", alpha=0.55, round_radius=0.3),
-                                          clip_settings=cc.ClipSettings(transform_y=Y_VOZ)), "subtitulos")
+                                          clip_settings=cc.ClipSettings(transform_y=s["y"])), "subtitulos")
+    con_voz = [n for n in plan["narracion"] if n["wav"] and min(n["dur_voz"] - 0.01, t - n["inicio"]) > 0.1]
+    if con_voz:
+        script.add_track(cc.TrackType.audio, "voz_audio")
+        for n in con_voz:
+            script.add_segment(cc.AudioSegment(n["wav"], trange_seconds(
+                n["inicio"], duration=min(n["dur_voz"] - 0.01, t - n["inicio"]))), "voz_audio")
 
     if cfg["musica"]:
         try:
             from gen_music import music  # está en la carpeta reel-capcut
-            drop = next((inicio[i] for i, c in enumerate(sel["clips"]) if c.get("paso") == "3"), t / 3)
-            music(t, cues, drop, cta_ini, mus := os.path.join(out, f"musica_{nombre}.wav"))
+            music(t, plan["cues"], plan["drop"], plan["cta_ini"], mus := os.path.join(plan["out"], f"musica_{nombre}.wav"))
             script.add_track(cc.TrackType.audio, "musica")
             script.add_segment(cc.AudioSegment(mus, trange_seconds(0, duration=min(t, duracion(mus) - 0.01)),
                                                volume=cfg["vol_musica"]), "musica")
@@ -1684,6 +1845,69 @@ def armar_sel(carpeta, sel, nombre, cfg, log):
             log("error", "No encontré gen_music.py junto al programa: el borrador va sin música.")
     script.save()
     return t
+
+
+# ---------------------------------------------------------------- 3b. MP4 final (sin pasar por CapCut)
+CARPETA_LISTOS = "Reels listos"
+
+
+def ganchos_de(sel):
+    """Ganchos de prueba del reel (A/B/C/D): los que escribió el dueño en el guion, sin vacíos ni repetidos y
+    sin el gancho principal. Cada uno sale como un MP4 aparte que solo cambia el primer texto."""
+    vistos, out = {(sel.get("gancho") or "").strip().lower()}, []
+    for g in sel.get("ganchos") or []:
+        g = str(g).strip()
+        if g and g.lower() not in vistos:
+            vistos.add(g.lower())
+            out.append(g)
+    return out[:5]
+
+
+def exportar_mp4(carpeta, sel, nombre, cfg, log, previa=False):
+    """Exportador a MP4: el reel terminado (1080x1920, 30 fps, master a -14 LUFS) en «Reels listos/», con su
+    copy en un .txt al lado y un MP4 más por cada gancho de prueba. Con previa=True hace un borrador rápido a
+    media resolución con la guía del área segura, para revisar antes de exportar.
+    Devuelve [{"archivo", "segundos", "medidas", "avisos"}], el principal primero."""
+    import render_mp4
+    sel = preparar_sel(carpeta, sel, nombre, log)
+    if not sel.get("clips"):
+        raise RuntimeError(f"«{nombre}» no tiene clips.")
+    plan = linea_tiempo(carpeta, sel, nombre, cfg, tts_de(cfg, log))
+    limpio = re.sub(r"[^\w\-]+", "_", nombre)
+    if previa:
+        destino = os.path.join(plan["out"], "previa.mp4")
+        return [render_mp4.exportar(plan, destino, cfg, log, previa=True, guia=png_guia(os.path.join(plan["out"], "guia.png")))]
+    listos = os.path.join(carpeta, CARPETA_LISTOS)
+    os.makedirs(listos, exist_ok=True)
+    hechos = [render_mp4.exportar(plan, os.path.join(listos, limpio + ".mp4"), cfg, log)]
+    hay_gancho = any(o["pista"] == "gancho" for o in plan["overlays"])
+    for k, g in enumerate(ganchos_de(sel) if hay_gancho else []):
+        letra = "BCDEF"[k]
+        log("estado", f"«{nombre}»: gancho {letra} · {g}")
+        png_gancho(g, sel.get("promesa", ""), png := os.path.join(plan["out"], f"gancho_{letra}.png"))
+        variante = dict(plan, overlays=[dict(o, png=png) if o["pista"] == "gancho" else o for o in plan["overlays"]])
+        hechos.append(dict(render_mp4.exportar(variante, os.path.join(listos, f"{limpio}_gancho-{letra}.mp4"), cfg, log,
+                                               reusar=True), gancho=g))
+    import copys  # el copy va siempre al lado del MP4: el que editó el dueño o, si no hay, el de reglas
+    with open(os.path.join(listos, limpio + ".txt"), "w", encoding="utf-8") as f:
+        f.write(copys.en_texto(sel.get("copy") or copys.generar(sel, cfg.get("catalogo")),
+                               ganchos_de(sel) if hay_gancho else []))
+    return hechos
+
+
+def exportar_serie(carpeta, cfg, log, cuales=None, previa=False):
+    """Un MP4 por cada reel de serie.json (o solo los índices `cuales`). Devuelve la lista de exportar_mp4."""
+    serie = leer_serie(carpeta, cfg.get("nombre", "reel_auto_01"))
+    if not serie or not serie["videos"]:
+        raise RuntimeError("No hay guiones: primero pulsa «Escribir guiones».")
+    hechos = []
+    videos = [v for i, v in enumerate(serie["videos"]) if cuales is None or i in cuales]
+    for k, sel in enumerate(videos):
+        log("progreso", (k, len(videos)))
+        log("estado", f"Exportando {sel.get('titulo', '')} → «{sel['nombre']}» ({k + 1}/{len(videos)})")
+        hechos += exportar_mp4(carpeta, sel, sel["nombre"], cfg, log, previa=previa)
+    log("progreso", (len(videos), len(videos)))
+    return hechos
 
 
 # ---------------------------------------------------------------- interfaz

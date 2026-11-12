@@ -115,3 +115,12 @@ Luego, doble clic en `Reel_Studio.bat`. Necesita Ollama abierto, ffmpeg en el PA
 ## 17-10-2026 · Motor de audio y voz real centralizados
 - Regla de voz real, en un solo punto (`marcar_habla_sel` dentro de `validar()`): modelo, reglas, crítico y flujo clásico — cero voz de plantilla sobre habla real; subtítulos sin solapes y frases cortadas con «…».
 - Master de entrega SIEMPRE con `entrega_audio.py`: cama discreta 100 BPM sin wobble/risers, duck 60/400 ms piso -8 dB, UNA normalización I=-14 TP=-1.2 (loudnorm lineal), `verificar()` sobre el archivo final. La voz clonada (XTTS-v2, GPU) es opcional y fail-soft — licencia CPML: publicación bajo cuenta del usuario.
+
+## 12-11-2026 · MP4 directo, voz en off, área segura, subtítulos al medio y copys
+- **Una línea de tiempo, dos salidas** (`linea_tiempo`): `armar_sel` escribe el borrador de CapCut y `exportar_mp4` el MP4 final en `Reels listos/` (CRF 18, hasta 12 Mbps, AAC 48 kHz; master con `entrega_audio` y verificación). Lo que se ve y se oye es lo mismo en ambas.
+- **Voz en off gratis** (`voz_tts.py`, edge-tts; por defecto Sebastián, Venezuela): se genera sola, va como audio en el MP4 y en la pista `voz_audio` de CapCut. Necesita internet; si falla, el reel sigue y queda el camino manual de Texto a voz.
+- **Área segura de Instagram** (`SEGURA`): gancho, chips, CTA, subtítulos y frases de la voz quedan fuera de lo que tapa la interfaz (arriba, abajo y la columna de botones). La **vista previa** la pinta en rojo.
+- **Subtítulos automáticos al medio** (ajuste «Subtítulos automáticos»): lo que dice la voz real (Whisper), en trozos cortos; bajan solos bajo la tarjeta del CTA.
+- **Formato «Reacciones reales»** (el del reel 26) y **ganchos de prueba**: cada gancho extra sale como un MP4 aparte que solo cambia el primer texto.
+- **Copy por reel** (`copys.py`): botón «Generar copy» en el guion; se exporta en un `.txt` junto al MP4.
+- El primer cuadro ya muestra el gancho (es la portada en Instagram).

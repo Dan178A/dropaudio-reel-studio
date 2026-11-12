@@ -214,6 +214,20 @@ def _leer_wav_convertido(ruta):
         return _leer_wav(convertido)
 
 
+def pista_voz(total, base=None, tomas=()):
+    """La pista de voz de un reel: ``base`` (ruta o arreglo con el sonido real de los clips) más cada toma de
+    voz en off ``(inicio_s, ruta)`` colocada en su segundo. Lo que pase de ``total`` se recorta. Devuelve el
+    arreglo mono a SR, listo para ``mezclar``."""
+    sig = np.array(_a_arreglo(base, total) if base is not None else np.zeros(int(float(total) * SR)), float)
+    for inicio, ruta in tomas:
+        toma = _leer_wav(str(ruta))
+        a = int(round(max(float(inicio), 0.0) * SR))
+        b = min(len(sig), a + len(toma))
+        if b > a:
+            sig[a:b] += toma[:b - a]
+    return sig
+
+
 def _envolvente(voz):
     """Envolvente de la voz en escala [0, 1]: media movil de 10 ms normalizada por
     el percentil 95 (el nivel de habla tipico)."""

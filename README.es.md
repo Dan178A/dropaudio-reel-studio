@@ -32,7 +32,7 @@ Así que la app mira el material en mi lugar.
 |---|---|---|
 | **1 · Analizar** | Transcribe la voz, describe un fotograma cada N segundos y puntúa cada toma (usable / engancha). Guarda en `analisis.json` y retoma si se corta. | faster-whisper `small` · modelo de visión vía Ollama |
 | **2 · Escribir guion** | Arma la narrativa «Así compras»: gancho → 5 pasos → CTA. Mueve los cortes que caen en mitad de una frase. | modelo de texto vía Ollama, o un respaldo por reglas sin modelo |
-| **3 · Crear en CapCut** | Borrador 1080×1920 con clips, gancho de marca, chips "PASO 0X", CTA, música propia y la narración como textos en la pista `voz`. | pyCapCut · Pillow · `gen_music.py` |
+| **3 · Exportar** | **MP4 terminado** para Instagram (1080×1920, 30 fps, master a −14 LUFS) con voz en off generada, subtítulos automáticos, textos dentro del área segura y el copy en un .txt; o un **borrador de CapCut** para retocar a mano. | ffmpeg · edge-tts · `entrega_audio` · pyCapCut |
 
 **Sobre lo «local»:** la transcripción y el análisis de fotogramas corren enteros en esta máquina a
 través de [Ollama](https://ollama.com) — el material nunca sale de aquí. El paso del guion usa por
@@ -91,6 +91,9 @@ Para generar un `.exe`: `Crear_exe.bat` → `dist\ReelStudio\ReelStudio.exe`.
 | `reel_studio.py` | Motor: analizar, guion, armar en CapCut, PNG de marca, HEIC→JPG |
 | `reel_capcut.py` | Versión de línea de comandos (`analizar` / `elegir` / `armar`) |
 | `gen_music.py` | Música sintetizada sin derechos (100 BPM, delega en `entrega_audio`) |
+| `render_mp4.py` | Exportador MP4: de la línea de tiempo neutra (`reel_studio.linea_tiempo`) al reel terminado, sin CapCut |
+| `voz_tts.py` | Voz en off gratis (voces de Edge, `edge-tts`); con caché y sin tumbar el reel si falla |
+| `copys.py` | Caption, primer comentario y hashtags de cada reel con las reglas de la marca |
 | `entrega_audio.py` | Motor de audio de entrega: cama discreta, duck por envolvente, master I=-14 LUFS con QC (`cama` / `mezclar` / `verificar`) |
 | `make_overlays.py`, `overlays/` | Textos y fondos de marca en PNG/JPG |
 | `readme-motion/` | Proyecto [HyperFrames](https://hyperframes.heygen.com) del video de este README |

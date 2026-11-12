@@ -302,6 +302,12 @@ dialog#ollamaBuscar::backdrop{background:rgba(0,0,0,.72)}
     <label class="check"><input type="checkbox" id="kCrit" data-k="critico">Crítico: revisar y corregir cada guion</label>
     <label class="check"><input type="checkbox" id="kRep" data-k="saltar_repetidos">Saltar fotogramas repetidos (toma quieta = misma descripción)</label>
     <label class="check"><input type="checkbox" id="kMus" data-k="musica">Agregar música de la marca</label>
+    <label class="check"><input type="checkbox" id="kTts" data-k="voz_tts">Generar la voz en off aquí (gratis, necesita internet)</label>
+    <div class="row2">
+      <div class="field"><label for="sVozN">Voz del narrador</label><select id="sVozN" data-k="voz_nombre" data-loaded="1"><option value="es-VE-SebastianNeural">Sebastián (Venezuela)</option><option value="es-VE-PaolaNeural">Paola (Venezuela)</option><option value="es-CO-GonzaloNeural">Gonzalo (Colombia)</option><option value="es-CO-SalomeNeural">Salomé (Colombia)</option><option value="es-MX-JorgeNeural">Jorge (México)</option><option value="es-MX-DaliaNeural">Dalia (México)</option></select></div>
+      <div class="field"><label for="sSubs">Subtítulos automáticos</label><select id="sSubs" data-k="subs_pos" data-loaded="1"><option value="medio">En medio del video</option><option value="abajo">Abajo</option></select></div>
+    </div>
+    <label class="check"><input type="checkbox" id="kRec" data-k="recortar_horizontal">Videos horizontales: recortar al centro (sin fondo desenfocado)</label>
     <label class="check"><input type="checkbox" id="kReh" data-k="rehacer">Rehacer análisis desde cero</label>
     <div class="field"><label for="tDr">Carpeta de borradores de CapCut</label><input type="text" id="tDr" data-k="drafts"></div>
   </details>
@@ -340,12 +346,13 @@ dialog#ollamaBuscar::backdrop{background:rgba(0,0,0,.72)}
       <button class="btn gold" id="b2">Escribir guiones</button>
     </article>
     <article class="step" id="st3" role="listitem">
-      <div class="head"><span class="num">3</span><h3>Crear en CapCut</h3></div>
+      <div class="head"><span class="num">3</span><h3>Exportar</h3></div>
       <div class="field" style="margin:0"><label for="tNom" class="sr">Prefijo de los borradores</label>
         <input type="text" id="tNom" data-k="nombre" placeholder="Prefijo de los borradores"></div>
       <div class="meta" id="m3" aria-live="polite"></div>
       <div class="bar indet" id="p3" hidden><i></i></div>
-      <button class="btn gold" id="b3">Crear borradores</button>
+      <button class="btn gold" id="b4">Exportar MP4</button>
+      <button class="btn ghost" id="b3" style="margin-top:8px">Crear borradores</button>
     </article>
   </div>
 
@@ -502,11 +509,34 @@ for (const [b, t] of [["#b1","analizar"],["#b2","guion"],["#b3","armar"]])
   $(b).onclick = async () => { if (t === "armar" && !await guardarYa()) return;  // CapCut se arma con lo que ves
     const r = await api(`/api/tarea/${t}`, {}); if (!r.ok) toast("Ya hay una tarea en curso.", true); poll(); };
 
+$("#b4").onclick = async () => { if (!await guardarYa()) return;
+  const r = await api("/api/exportar", {}); if (!r.ok) toast("Ya hay una tarea en curso.", true); poll(); };
+const lufs = m => m ? ` · ${m.lufs.toFixed(1)} LUFS, pico ${m.tp.toFixed(1)} dB` : "";
+function mp4HTML(m){
+  if (m.previa) return `
+    <div class="done" role="status" style="align-items:start">
+      <video controls playsinline src="/media?previa=1&v=${m.v}" style="width:230px;border-radius:12px;border:1px solid var(--line)"></video>
+      <div><h4>Vista previa</h4>
+      <ol><li>Las <b>zonas rojas</b> son lo que tapa Instagram (buscador, botones, caption): los textos van dentro del marco azul.</li>
+      <li>Es un borrador rápido a media resolución. Si te gusta, pulsa <b>Exportar este MP4</b>.</li></ol></div>
+    </div>`;
+  return `
+    <div class="done" role="status">
+      <div class="big"><svg width="26" height="26" style="color:#120f0a"><use href="#i-check"/></svg></div>
+      <div><h4>${m.archivos.length === 1 ? "MP4 listo" : m.archivos.length + " MP4 listos"} para Instagram</h4>
+      <ol>${m.archivos.map(a => `<li><b>${esc(a.nombre)}</b> · ${fmt(a.segundos)}${lufs(a.medidas)}${a.gancho ? ` · gancho: «${esc(a.gancho)}»` : ""}${a.avisos.length ? ` · <span style="color:var(--red)">${esc(a.avisos[0])}</span>` : ""}</li>`).join("")}</ol>
+      <p class="help" style="margin:8px 0">Cada reel trae su copy (caption y primer comentario) en un .txt con el mismo nombre.</p>
+      <button class="btn ghost sm" id="bListos"><svg width="15" height="15"><use href="#i-folder"/></svg>Abrir la carpeta</button></div>
+    </div>`;
+}
+document.addEventListener("click", async e => { if (!e.target.closest("#bListos")) return;
+  const r = await api("/api/abrir_listos", {}); if (!r.ok) toast("Están en: " + r.carpeta); });
+
 function renderSteps(d){
   const j = d.job, run = j.corriendo && j.tarea !== "modelos";
   const tieneA = !!(S.analisis && Object.keys(S.analisis).length), vs = videos().filter(v => v.clips?.length), tieneG = vs.length > 0;
-  const st = {1: tieneA, 2: tieneG, 3: !!d.borrador};
-  const activo = run ? {analizar:1, guion:2, revisar:2, armar:3}[j.tarea] : (!tieneA ? 1 : !tieneG ? 2 : 3);
+  const st = {1: tieneA, 2: tieneG, 3: !!(d.borrador || (d.mp4 && !d.mp4.previa))};
+  const activo = run ? {analizar:1, guion:2, revisar:2, armar:3, exportar:3}[j.tarea] : (!tieneA ? 1 : !tieneG ? 2 : 3);
   for (const i of [1,2,3]){
     const el = $("#st"+i);
     el.classList.toggle("hecho", st[i]); el.classList.toggle("activo", activo === i);
@@ -516,10 +546,11 @@ function renderSteps(d){
   }
   $("#b1").disabled = run || !d.archivos.existe;
   $("#b2").disabled = run || !tieneA;
-  $("#b3").disabled = run || !tieneG;
+  $("#b3").disabled = $("#b4").disabled = run || !tieneG;
+  $("#b4").textContent = vs.length > 1 ? `Exportar ${vs.length} MP4` : "Exportar MP4";
   $("#b1").textContent = tieneA ? "Analizar archivos nuevos" : "Analizar carpeta";
   $("#b2").textContent = tieneG ? "Reescribir guiones" : "Escribir guiones";
-  $("#b3").textContent = d.borrador ? "Crear otra vez" : vs.length > 1 ? `Crear ${vs.length} borradores` : "Crear borrador";
+  $("#b3").textContent = d.borrador ? "Crear en CapCut otra vez" : vs.length > 1 ? `Crear ${vs.length} borradores en CapCut` : "Crear borrador en CapCut";
 
   const tomas = tieneA ? Object.values(S.analisis).reduce((n,x)=>n+x.tomas.length,0) : 0;
   const buenas = tieneA ? Object.values(S.analisis).reduce((n,x)=>n+x.tomas.filter(t=>t.usable>=S.cfg.minimo).length,0) : 0;
@@ -533,7 +564,7 @@ function renderSteps(d){
   const nclips = vs.reduce((n,v)=>n+v.clips.length,0);
   $("#m2").innerHTML = run && activo===2 ? esc(j.mensaje) : tieneG ? `<svg width="14" height="14" style="color:var(--ok)"><use href="#i-check"/></svg>${vs.length} ${vs.length===1?"reel":"reels"} · ${nclips} clips` : tieneA ? "Listo para escribir" : "Primero analiza";
   const nb = d.borrador?.nombres?.length || 1;
-  $("#m3").innerHTML = run && activo===3 ? esc(j.mensaje) : d.borrador ? `<svg width="14" height="14" style="color:var(--ok)"><use href="#i-check"/></svg>${nb} ${nb===1?"borrador creado":"borradores creados"}` : tieneG ? "Uno por reel, en tus borradores" : "Primero los guiones";
+  $("#m3").innerHTML = run && activo===3 ? esc(j.mensaje) : d.borrador ? `<svg width="14" height="14" style="color:var(--ok)"><use href="#i-check"/></svg>${nb} ${nb===1?"borrador creado":"borradores creados"}` : d.mp4 && !d.mp4.previa ? `<svg width="14" height="14" style="color:var(--ok)"><use href="#i-check"/></svg>${d.mp4.archivos.length} MP4 listos` : tieneG ? "MP4 terminado, o borrador para retocar en CapCut" : "Primero los guiones";
 
   // aviso al terminar
   if (S.wasRunning && !j.corriendo && j.tarea !== "modelos"){
@@ -544,14 +575,19 @@ function renderSteps(d){
   S.wasRunning = j.corriendo && j.tarea !== "modelos";
   if (S.wasRunning) document.title = `⏳ ${j.tarea}… · Reel Studio`;
 
-  $("#doneBox").innerHTML = d.borrador && !run ? `
+  const cajaMp4 = d.mp4 && !run ? mp4HTML(d.mp4) : "";
+  const firma = cajaMp4 + "|" + (d.borrador && !run ? JSON.stringify(d.borrador) : "");
+  if (firma === S.firmaDone) return;   // no se repinta en cada consulta: el video de la vista previa se reiniciaría
+  S.firmaDone = firma;
+  $("#doneBox").innerHTML = cajaMp4 + (d.borrador && !run ? `
     <div class="done" role="status">
       <div class="big"><svg width="26" height="26" style="color:#120f0a"><use href="#i-check"/></svg></div>
       <div><h4>${(d.borrador.nombres||[d.borrador.nombre]).length > 1 ? "Borradores listos en CapCut" : "Borrador listo en CapCut"}: ${(d.borrador.nombres||[d.borrador.nombre]).map(n=>`«${esc(n)}»`).join(", ")}</h4>
       <ol><li>Abre CapCut (si estaba abierto, ciérralo y ábrelo) y entra a cada borrador.</li>
       <li>Selecciona los textos de la pista <b>voz</b> (clic en el primero, Shift + clic en el último).</li>
-      <li><b>Texto a voz → Nandez → Generar</b>. Luego, si quieres, borra los textos y deja el audio.</li></ol></div>
-    </div>` : "";
+      <li><b>Texto a voz → Nandez → Generar</b>. Luego, si quieres, borra los textos y deja el audio.</li>
+      <li>Si activaste «Generar la voz en off aquí», la voz ya va como audio en la pista <b>voz_audio</b>: salta los pasos 2 y 3.</li></ol></div>
+    </div>` : "");
 }
 
 /* ---------- tomas ---------- */
@@ -735,6 +771,8 @@ function renderGuion(){
     <div class="reelbar">
       <div class="field"><label for="gN">Nombre del borrador en CapCut</label><input type="text" id="gN" value="${esc(G.nombre || "")}" maxlength="60"></div>
       <span class="pill">${esc(S.fmts?.[G.formato]?.titulo || G.formato || "Así compras")}</span>
+      <button class="btn ghost sm" id="gPrev">Vista previa</button>
+      <button class="btn gold sm" id="gExp">Exportar este MP4</button>
       <button class="btn ghost sm" id="gDel"><svg width="14" height="14" style="color:var(--red)"><use href="#i-trash"/></svg>Quitar este reel</button>
     </div>
     <div class="hook">
@@ -745,6 +783,15 @@ function renderGuion(){
       <div><div class="field"><label>Así se verá</label><div class="hookprev" id="hookPrev">${esc(G.gancho)}</div></div>
         <div class="durbox ${ok?"ok":"warn"}"><svg width="16" height="16"><use href="#i-${ok?"check":"x"}"/></svg>${fmt(total)} ${rescate?"· bajo el objetivo, escenas al máximo":ok?"· duración ideal":`· apunta a ${lo}–${hi} s`}</div>
         ${vozHTML()}</div>
+    </div>
+    <div class="hook">
+      <div class="field"><label for="gGs">Ganchos de prueba (uno por línea): cada uno sale como un MP4 aparte que solo cambia el primer texto</label>
+        <textarea id="gGs" rows="4" placeholder="Opcional. Sirve para medir qué gancho retiene más.">${esc((vs[S.vi].ganchos || []).join("\n"))}</textarea>
+        <button class="btn ghost sm" id="gSug" style="margin-top:6px">Sugerir ganchos</button></div>
+      <div class="field"><label for="gCap">Copy para Instagram y Facebook</label>
+        <textarea id="gCap" rows="4" placeholder="Pulsa «Generar copy»: caption con CTA y hashtags, listo para pegar.">${esc(vs[S.vi].copy?.caption || "")}</textarea>
+        <input type="text" id="gCom" value="${esc(vs[S.vi].copy?.comentario || "")}" placeholder="Primer comentario para fijar" style="margin-top:6px">
+        <div style="display:flex;gap:8px;margin-top:6px"><button class="btn ghost sm" id="gCopy">Generar copy</button><button class="btn ghost sm" id="gCopiar">Copiar caption</button></div></div>
     </div>
     <div class="timeline" aria-hidden="true">${G.clips.map((c,i)=>`<div data-go="${i}" style="flex:${Math.max(+c.segundos,0.5)};background:${esEscena(c) ? COLOR_ESCENA : (PASOS[c.paso]||["","#6F675B"])[1]}" title="${esc(esEscena(c) ? "Escena · " + c.escena : c.archivo)}">${esc(esEscena(c) ? "✦ " + c.escena : (PASOS[c.paso]||[c.paso])[0])}</div>`).join("")}</div>
     <div class="ruler"><span>0 s</span><span>${fmt(total/2)}</span><span>${fmt(total)}</span></div>
@@ -803,6 +850,13 @@ $("#pan-g").addEventListener("input", e => {
   guardar(false);
 });
 $("#pan-g").addEventListener("change", e => { if (e.target.dataset.c) { guardar(true); } });
+$("#pan-g").addEventListener("input", e => {
+  const v = S.guion?.videos?.[S.vi]; if (!v) return;
+  if (e.target.id === "gGs") v.ganchos = e.target.value.split("\n").map(x => x.trim()).filter(Boolean);
+  else if (e.target.id === "gCap" || e.target.id === "gCom") v.copy = {caption: $("#gCap").value, comentario: $("#gCom").value};
+  else return;
+  guardar(false);
+});
 $("#pan-g").addEventListener("click", e => {
   const r = e.target.closest("[data-reel]");
   if (r){ if (G) guardar(true); cargarReel(+r.dataset.reel); renderGuion(); return; }
@@ -810,6 +864,28 @@ $("#pan-g").addEventListener("click", e => {
     (async () => { if (!await guardarYa()) return;
       const r = await api("/api/completar_voz", {i: S.vi});
       if (r.ok){ S.guion = r.guion; S.gv = r.guion_v; cargarReel(S.vi); renderGuion(); toast("Rellené los huecos de la voz en off. Revísala y edítala a tu gusto."); } })();
+    return;
+  }
+  if (e.target.closest("#gPrev") || e.target.closest("#gExp")){
+    const previa = !!e.target.closest("#gPrev");
+    (async () => { if (!await guardarYa()) return;
+      const r = await api("/api/exportar", {i: S.vi, previa}); if (!r.ok) toast("Ya hay una tarea en curso.", true);
+      else toast(previa ? "Armando la vista previa…" : "Exportando el MP4…"); poll(); })();
+    return;
+  }
+  if (e.target.closest("#gSug")){
+    const v = S.guion.videos[S.vi];
+    v.ganchos = (S.fmts?.[G.formato]?.ganchos || []).filter(g => g.toLowerCase() !== (G.gancho || "").toLowerCase());
+    renderGuion(); guardar(true); return;
+  }
+  if (e.target.closest("#gCopy")){
+    (async () => { if (!await guardarYa()) return;
+      const r = await api("/api/copy", {i: S.vi});
+      if (r.ok){ S.guion = r.guion; S.gv = r.guion_v; cargarReel(S.vi); renderGuion(); toast("Copy listo. Edítalo si quieres: se guarda solo."); } })();
+    return;
+  }
+  if (e.target.closest("#gCopiar")){
+    navigator.clipboard?.writeText($("#gCap").value).then(() => toast("Caption copiado."), () => toast("No pude copiar: selecciónalo y usa Ctrl+C.", true));
     return;
   }
   if (e.target.closest("#gRev")){

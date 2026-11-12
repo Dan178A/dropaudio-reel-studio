@@ -4,7 +4,8 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('studio.html', '.'), ('productos.json', '.'), ('ollama_curados.json', '.'), ('escenas', 'escenas'), ('../pyCapCut/pycapcut/assets', 'pycapcut/assets')]
 binaries = []
-hiddenimports = ['gen_music', 'pillow_heif', 'pycapcut', 'imageio', 'velopack']
+hiddenimports = ['gen_music', 'pillow_heif', 'pycapcut', 'imageio', 'velopack', 'render_mp4', 'voz_tts', 'copys',
+                 'entrega_audio', 'edge_tts']
 hiddenimports += collect_submodules('pycapcut')
 tmp_ret = collect_all('pymediainfo')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
