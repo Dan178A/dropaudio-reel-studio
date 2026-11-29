@@ -60,12 +60,12 @@ def _tts_falso(texto, carpeta):
 
 @FFMPEG
 def test_linea_tiempo_es_neutra_y_los_subtitulos_van_al_medio(carpeta):
-    plan = rs.linea_tiempo(carpeta, _sel(), "t_plan", CFG, _tts_falso)
+    plan = rs.linea_tiempo(carpeta, _sel(), "t_plan", dict(CFG, ritmo=False), _tts_falso)  # sin ritmo: contratos neutros
     assert abs(plan["total"] - 10.0) < 1e-6
     assert [c["tipo"] for c in plan["clips"]] == ["video"] * 3
     assert plan["clips"][0]["vol"] == 1.0 and plan["clips"][1]["vol"] == 0.0  # voz real suena; clip narrado, no
     assert plan["clips"][0]["escala"] is None                                  # horizontal -> desenfoque
-    recortado = rs.linea_tiempo(carpeta, _sel(), "t_plan", dict(CFG, recortar_horizontal=True))
+    recortado = rs.linea_tiempo(carpeta, _sel(), "t_plan", dict(CFG, recortar_horizontal=True, ritmo=False))
     assert recortado["clips"][0]["escala"] > 3                                 # o recorte al centro, si se pide
     assert plan["subtitulos"] and all(s["y"] == rs.Y_SUBS["medio"] for s in plan["subtitulos"])
     assert 900 < rs.y_px(rs.Y_SUBS["medio"]) < 1150
@@ -94,7 +94,7 @@ def test_exportar_mp4_formato_instagram_master_y_ganchos(carpeta):
     sel = dict(_sel(), ganchos=["¿Miedo a que te estafen comprando online?", "¿pagas antes y rezas que llegue?"],
                copy=copys.generar(_sel()))
     logs = []
-    hechos = rs.exportar_mp4(carpeta, sel, "t mp4", dict(CFG, voz_tts=False), lambda k, x: logs.append((k, x)))
+    hechos = rs.exportar_mp4(carpeta, sel, "t mp4", dict(CFG, voz_tts=False, ritmo=False), lambda k, x: logs.append((k, x)))
     assert [os.path.basename(h["archivo"]) for h in hechos] == ["t_mp4.mp4", "t_mp4_gancho-B.mp4"]  # el repetido no cuenta
     for h in hechos:
         out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height,r_frame_rate,sample_rate",

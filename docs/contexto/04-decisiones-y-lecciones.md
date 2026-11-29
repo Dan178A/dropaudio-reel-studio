@@ -19,6 +19,12 @@
 | Voz | Texto en la pista "voz" para Nandez en CapCut | No hay forma de generar la voz Nandez desde fuera de CapCut |
 | Crítico | Medible primero, luego el modelo; la corrección solo si no empeora lo medible | Evita que el modelo "arregle" algo y lo deje peor |
 | Mínimo de material | 35 s de tomas buenas por reel | Los reels de 12-19 s no generan engagement |
+| Crítico con fórmula (29/11) | Chequeos de gancho: no abrir con el producto, promesa N=N, voz real, bucle cerrado (29/11) | Lo técnico no explica 1196 vs 100 vistas: la fórmula de reel26-C sí |
+| Ganchos y resultados (29/11) | `ganchos.py` + `resultados.json`: la estrategia y los ganadores medidos en un punto; las vistas vuelven a los prompts sin abrir con el producto | A y D del mismo reel26 quedaron en ~150 vistas; C, 1196. Era la única lección que el sistema no volvía a usar |
+| Ritmo (29/11) | Pausas de habla > 0,45 s fuera, con zoom alternado 1,12× (receta del corte a mano de reel14) | El silencio muerto apagaba el momentum; se remapean subs/narración al recorte |
+| Ganchos por producto (29/11) | `gancho_prod` de unboxing/review ya no abre con el nombre del producto | Contra la regla madre y marcaba el propio crítico |
+| Ciclo fino de HyperFrames (29/11) | `check --json` antes de cada render nuevo de escena; Studio preview como «Editor fino» en el Guion; mismo pin `0.8.77` que el render | El defecto de una escena salía horneado en el reel; ahora se levanta antes y se revisa vivo |
+| Chequeo fail-soft (29/11) | Si el check no puede correr (offline, sin navegador) la escena se renderiza igual; solo bloquean hallazgos reales | Una herramienta que falta nunca tumba un reel que se podría armar |
 
 ## Lecciones
 

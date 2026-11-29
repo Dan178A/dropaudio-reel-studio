@@ -16,6 +16,8 @@ import actualizador
 import rutas
 import ollama_catalogo
 import version
+import ganchos
+import resultados
 
 PUERTO = 8765
 # BASE: donde viven tus datos (config, log, fuentes). RES: archivos de la app (html). En el .exe BASE (%APPDATA%\ReelStudio) y
@@ -32,7 +34,9 @@ CFG = {"carpeta": rutas.videos_defecto(), "vision": "gemma3:4b", "jev": "nimble:
        "simultaneos": 6, "saltar_repetidos": True, "formatos": list(core.ORDEN_FORMATOS), "max_por_formato": 2, "catalogo": [],
        "voz_en_off": True, "critico": True, "escenas": True, "duracion_objetivo": 35,
        # salida MP4: voz en off gratis (edge-tts), subtítulos de la voz real al medio y recorte de videos horizontales
-       "voz_tts": True, "voz_nombre": "es-VE-SebastianNeural", "subs_pos": "medio", "recortar_horizontal": False}
+       "voz_tts": True, "voz_nombre": "es-VE-SebastianNeural", "subs_pos": "medio", "recortar_horizontal": False,
+       # ritmo: quitar las pausas muertas del habla (>0.45 s) con jump cuts y zoom alternado
+       "ritmo": True}
 if os.path.exists(CFG_FILE):
     CFG.update(json.load(open(CFG_FILE, encoding="utf-8")))
 
@@ -398,7 +402,8 @@ class H(BaseHTTPRequestHandler):
             out = {"version": version.__version__, "cfg": CFG, "archivos": archivos(), "modelos": ESTADO["modelos"], "job": job, "log": log,
                    "borrador": ESTADO["borrador"], "mp4": ESTADO["mp4"], "analisis_v": ESTADO["analisis_v"], "guion_v": ESTADO["guion_v"],
                    "etiq_v": ESTADO["etiq_v"], "update": ESTADO["update"],
-                   "ahora": time.time(), "escenas": estado_escenas()}
+                   "ahora": time.time(), "escenas": estado_escenas(),
+                   "resultados": resultados.leer()["reels"], "ganadores": resultados.bloque_texto()}
             if v != ESTADO["analisis_v"]:
                 a = leer("analisis.json")
                 out["analisis"] = core.aplicar_etiquetas(a, core.leer_etiquetas(CFG["carpeta"]), CFG["catalogo"]) if a else a
@@ -410,7 +415,8 @@ class H(BaseHTTPRequestHandler):
             if q.get("fmt"):
                 out["formatos"] = {k: {"titulo": f["titulo"], "kicker": f["kicker"], "pasos": f["pasos"],
                                        "nucleo": f["nucleo"],
-                                       "ganchos": f.get("ganchos") or core.FORMATOS["reacciones"]["ganchos"]}
+                                       # «Sugerir ganchos»: primero los que ya ganaron vistas, después los del formato
+                                       "ganchos": ganchos.sugerir(k)}
                                    for k, f in core.FORMATOS.items()}
                 out["orden_formatos"] = core.ORDEN_FORMATOS
                 try:
@@ -563,6 +569,33 @@ class H(BaseHTTPRequestHandler):
                 if ok:
                     os.startfile(c)
                 self._json({"ok": ok, "carpeta": c})
+            elif u.path == "/api/resultados":  # vistas del reel publicado: {"nombre", "vistas", "me_gusta", "fecha"...,
+                # "variantes": {"C": {"gancho": "...", "vistas": 1196}} — alimenta lo que el sistema promociona
+                b = self._body()
+                nombre = (b.get("nombre") or "").strip()
+                if not nombre:
+                    return self._json({"ok": False, "error": "Falta el nombre del reel."}, 400)
+                reg = resultados.registrar(nombre, b)
+                if isinstance(b.get("variantes"), dict) and b["variantes"]:
+                    resultados.variantes_def(nombre, b["variantes"])
+                    reg = resultados.leer()["reels"][nombre]
+                self._json({"ok": True, "reel": reg})
+            elif u.path == "/api/editor_fino":  # {"i": reel, "c": clip}: abre la escena en el Studio de
+                # HyperFrames (el editor fino: timeline vivo y revisión visual antes de que entre al reel)
+                b = self._body()
+                ok_node, motivo = escenas.disponible()
+                if not ok_node:
+                    return self._json({"ok": False, "error": motivo}, 400)
+                serie = core.leer_serie(CFG["carpeta"], CFG.get("nombre", "reel_auto_01"))
+                try:
+                    c = serie["videos"][int(b.get("i", 0))]["clips"][int(b.get("c", 0))]
+                except (IndexError, ValueError, TypeError, KeyError):
+                    return self._json({"ok": False, "error": "No encontré esa escena en el guion."}, 400)
+                datos = core.validar_escena_clip(c, CFG.get("catalogo", []))
+                if not datos:
+                    return self._json({"ok": False, "error": motivo_escena(c, CFG.get("catalogo", []))}, 400)
+                url = escenas.abrir_studio(c["escena"], datos["datos"], datos["segundos"])
+                self._json({"ok": True, "url": url})
             elif u.path == "/api/completar_voz":  # {"i": n}: rellena los huecos de voz en off de ese reel
                 i = int(self._body().get("i", 0))
                 serie = core.leer_serie(CFG["carpeta"], CFG.get("nombre", "reel_auto_01"))

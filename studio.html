@@ -751,6 +751,10 @@ function refrescarEsc(){  // marca los campos inválidos y escribe el aviso en c
     const m = $("#escmsg" + i); if (m) m.textContent = mias.map(p => p.msg.split(": ").slice(1).join(": ")).join(" ");
   });
 }
+function resGanchosTexto(){
+  const v = S.resultados?.[G?.nombre || ""]?.variantes || {};
+  return Object.entries(v).filter(([, d]) => d?.vistas != null).map(([L, d]) => `${L}=${d.vistas}`).join(", ");
+}
 function renderGuion(){
   const p = $("#pan-g"), vs = videos();
   if (!G){ $("#nG").textContent = "—"; p.innerHTML = `<div class="empty"><b>Todavía no hay guiones</b>Cuando termines el análisis, elige los formatos en el paso 2 y pulsa <b>Escribir guiones</b>. Saldrá un reel por formato (o más, si hay material) y podrás editar cada uno aquí.</div>`; return; }
@@ -787,11 +791,20 @@ function renderGuion(){
     <div class="hook">
       <div class="field"><label for="gGs">Ganchos de prueba (uno por línea): cada uno sale como un MP4 aparte que solo cambia el primer texto</label>
         <textarea id="gGs" rows="4" placeholder="Opcional. Sirve para medir qué gancho retiene más.">${esc((vs[S.vi].ganchos || []).join("\n"))}</textarea>
-        <button class="btn ghost sm" id="gSug" style="margin-top:6px">Sugerir ganchos</button></div>
+        <button class="btn ghost sm" id="gSug" style="margin-top:6px">Sugerir ganchos</button>
+        ${S.ganadores ? `<small class="help" style="margin-top:6px">Ya gustaron: ${esc(S.ganadores)}</small>` : ""}</div>
       <div class="field"><label for="gCap">Copy para Instagram y Facebook</label>
         <textarea id="gCap" rows="4" placeholder="Pulsa «Generar copy»: caption con CTA y hashtags, listo para pegar.">${esc(vs[S.vi].copy?.caption || "")}</textarea>
         <input type="text" id="gCom" value="${esc(vs[S.vi].copy?.comentario || "")}" placeholder="Primer comentario para fijar" style="margin-top:6px">
         <div style="display:flex;gap:8px;margin-top:6px"><button class="btn ghost sm" id="gCopy">Generar copy</button><button class="btn ghost sm" id="gCopiar">Copiar caption</button></div></div>
+    </div>
+    <div class="reelbar">
+      <div class="field"><label for="gResV">Vistas</label><input type="number" id="gResV" min="0" placeholder="1196" value="${esc(S.resultados?.[G.nombre || ""]?.vistas ?? "")}" style="width:110px"></div>
+      <div class="field"><label for="gResM">Me gusta</label><input type="number" id="gResM" min="0" value="${esc(S.resultados?.[G.nombre || ""]?.me_gusta ?? "")}" style="width:100px"></div>
+      <div class="field"><label for="gResF">Publicado</label><input type="date" id="gResF" value="${esc(S.resultados?.[G.nombre || ""]?.fecha || "")}" style="width:150px"></div>
+      <div class="field" style="flex:1"><label for="gResVar">Vistas de los ganchos de prueba</label><input type="text" id="gResVar" placeholder="A=210, B=180, C=1196 (A = el gancho del reel)" value="${esc(resGanchosTexto())}" style="max-width:420px"></div>
+      <div class="field" style="flex:1"><label for="gResN">Notas</label><input type="text" id="gResN" placeholder="Qué pasó con este reel" value="${esc(S.resultados?.[G.nombre || ""]?.notas || "")}"></div>
+      <button class="btn ghost sm" id="gRes" style="align-self:end">Guardar resultado</button>
     </div>
     <div class="timeline" aria-hidden="true">${G.clips.map((c,i)=>`<div data-go="${i}" style="flex:${Math.max(+c.segundos,0.5)};background:${esEscena(c) ? COLOR_ESCENA : (PASOS[c.paso]||["","#6F675B"])[1]}" title="${esc(esEscena(c) ? "Escena · " + c.escena : c.archivo)}">${esc(esEscena(c) ? "✦ " + c.escena : (PASOS[c.paso]||[c.paso])[0])}</div>`).join("")}</div>
     <div class="ruler"><span>0 s</span><span>${fmt(total/2)}</span><span>${fmt(total)}</span></div>
@@ -807,7 +820,9 @@ function renderGuion(){
           <div class="times">
             <span class="escdur">Dura <b id="escdur${i}">${fmt(c.segundos)}</b> (se recalcula al guardar)</span>
             <label>Paso <select data-i="${i}" data-c="paso" style="width:150px;min-height:34px;padding:5px 30px 5px 9px">${escPasos(c).map(([k,[l]])=>`<option value="${esc(k)}" ${k===c.paso?"selected":""}>${esc(l)}</option>`).join("")}</select></label>
-          </div><div class="escmsg" id="escmsg${i}" role="status"></div>` : `<div class="times">
+          </div>
+          <button class="btn ghost sm" data-fina="${i}" title="Abre la escena en el Studio de HyperFrames: timeline vivo y revisión visual fina antes de exportar">Editor fino (Studio)</button>
+          <div class="escmsg" id="escmsg${i}" role="status"></div>` : `<div class="times">
             ${c.foto ? "" : `<label>Desde <input type="number" step="0.1" min="0" data-i="${i}" data-c="desde" value="${c.desde}"></label>`}
             <label>Dura <input type="number" step="0.1" min="1" data-i="${i}" data-c="segundos" value="${c.segundos}"></label>
             ${c.foto ? "" : `<label class="check" style="min-height:34px"><input type="checkbox" data-i="${i}" data-c="audio" ${c.audio?"checked":""}>Audio original</label>`}
@@ -878,6 +893,22 @@ $("#pan-g").addEventListener("click", e => {
     v.ganchos = (S.fmts?.[G.formato]?.ganchos || []).filter(g => g.toLowerCase() !== (G.gancho || "").toLowerCase());
     renderGuion(); guardar(true); return;
   }
+  if (e.target.closest("#gRes")){
+    const nombre = (G.nombre || "").trim();
+    if (!nombre){ toast("Ponle un nombre al reel primero.", true); return; }
+    const lista = (S.guion?.videos?.[S.vi]?.ganchos) || [], letras = ["A", ..."BCDEF".slice(0, lista.length).split("")];
+    const variantes = {};
+    $("#gResVar").value.split(",").forEach(x => {  // «A=210, C=1196»: A es el gancho del reel
+      const [L, n] = x.split("="), i = letras.indexOf((L || "").trim().toUpperCase());
+      if (i >= 0 && parseInt(n)) variantes[letras[i]] = {gancho: i === 0 ? (G.gancho || "") : (lista[i - 1] || ""), vistas: parseInt(n)};
+    });
+    (async () => {
+      const r = await api("/api/resultados", {nombre, vistas: $("#gResV").value, me_gusta: $("#gResM").value,
+                                              fecha: $("#gResF").value, notas: $("#gResN").value, variantes});
+      if (r.ok){ S.resultados[nombre] = r.reel; toast("Resultado guardado: entra en los prompts y en las sugerencias de ganchos."); }
+    })();
+    return;
+  }
   if (e.target.closest("#gCopy")){
     (async () => { if (!await guardarYa()) return;
       const r = await api("/api/copy", {i: S.vi});
@@ -896,6 +927,16 @@ $("#pan-g").addEventListener("click", e => {
   if (e.target.closest("#gDel")){
     if (!confirm(`¿Quitar «${G.titulo}» de la serie?`)) return;
     S.guion.videos.splice(S.vi, 1); cargarReel(S.vi); renderGuion(); guardar(true, true); return;
+  }
+  const fina = e.target.closest("[data-fina]");
+  if (fina){
+    (async () => {
+      toast("Abriendo el editor fino (Studio de HyperFrames)…");
+      const r = await api("/api/editor_fino", {i: S.vi, c: +fina.dataset.fina});
+      if (r.ok && r.url) window.open(r.url, "_blank");
+      else toast(r.error || "No pude abrir el Studio.", true);
+    })();
+    return;
   }
   const b = e.target.closest("[data-mv],[data-rm],[data-add-n],[data-del-n],[data-go]"); if (!b) return;
   if (b.dataset.go){ const el = $("#clip"+b.dataset.go); el.scrollIntoView({behavior:"smooth", block:"center"}); el.classList.add("flash"); setTimeout(()=>el.classList.remove("flash"), 900); return; }
@@ -1229,6 +1270,7 @@ async function poll(){
   try{
     const d = await api(`/api/estado?av=${S.av}&gv=${S.gv}&ev=${S.ev}${S.fmts ? "" : "&fmt=1"}`);
     S.cfg = d.cfg; S.job = d.job; S.modelos = d.modelos;
+    S.resultados = d.resultados || {}; S.ganadores = d.ganadores || "";
     if (d.version) $("#verApp").textContent = "DropAudio CCS · v" + d.version;
     if (S.catPend) S.cfg.catalogo = S.catLocal;
     let tomasCambio = false;

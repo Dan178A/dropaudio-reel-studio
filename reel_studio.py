@@ -15,6 +15,8 @@ Ejecutar:            python reel_studio.py
 """
 import rutas
 import escenas
+import ganchos
+import resultados
 import json, os, sys, queue, re, subprocess, threading, time, urllib.request, urllib.error, base64, tempfile
 
 OLLAMA = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
@@ -78,7 +80,7 @@ VOZ_PUNTUAL = """- Narración: frases cortas (máx. 12 palabras), tono cercano v
 FORMATOS = {
     "unboxing": {
         "titulo": "Unboxing", "kicker": "UNBOXING", "por_producto": True, "gancho_ej": "¿Original o réplica? Ábrelo conmigo",
-        "gancho_prod": "{p}: ¿original o réplica?",
+        "gancho_prod": "¿Original o réplica? Se abre aquí",  # sin el nombre: el problema va antes del producto
         "promesa": "Sellado de fábrica ↓",
         "pasos": {"1": "Sellado de fábrica", "2": "Lo abrimos", "3": "Qué trae", "4": "De cerca", "5": "Precio"},
         "estructura": "gancho -> 1 caja sellada -> 2 abriendo -> 3 qué trae (accesorios, cables) -> 4 detalle "
@@ -89,7 +91,7 @@ FORMATOS = {
                    ("cta", ["producto_detalle", "persona"])]},
     "review": {
         "titulo": "Review", "kicker": "REVIEW", "por_producto": True, "gancho_ej": "¿Unos KZ económicos suenan bien?",
-        "gancho_prod": "¿Los {p} suenan bien?",
+        "gancho_prod": "¿Suenan bien de verdad? Te lo pruebo",
         "promesa": "Te lo pruebo aquí ↓",
         "pasos": {"1": "Qué es", "2": "Lo conectamos", "3": "Cómo suena", "4": "Detalles", "5": "¿Vale la pena?"},
         "estructura": "gancho -> 1 qué es y para quién -> 2 conectarlo -> 3 prueba de sonido y reacción -> "
@@ -820,10 +822,20 @@ def validar(sel, datos, permitidos=None, catalogo=None, escenas_ok=True):
     return marcar_habla_sel(sel)  # la regla de la voz real (audio y sin voz en off encima) en UN punto, todas las vías
 
 
+def lo_que_gusto(reg=None, guion=True):
+    """La fórmula aprendida como texto para los prompts: la estrategia de ganchos y (si ya se midieron
+    vistas) los ganchos que ganaron. Con guion=False sale solo la estrategia (chequeos, no un prompt)."""
+    out = ganchos.ESTRATEGIA
+    bloque = resultados.bloque_texto(reg)
+    if guion and bloque:
+        out += "\n\nLO QUE YA GUSTÓ (vistas medidas en reels publicados; imita esa fórmula, no la reinventes):\n" + bloque
+    return out
+
+
 def prompt_formato(formato, voz=True):
     f = FORMATOS.get(formato, FORMATOS["asi_compras"])
     return GUION.format(titulo=f["titulo"], estructura=f["estructura"], gancho_ej=f["gancho_ej"],
-                        voz=VOZ_EN_OFF if voz else VOZ_PUNTUAL)
+                        voz=VOZ_EN_OFF if voz else VOZ_PUNTUAL) + "\n\n" + lo_que_gusto()
 
 
 MIN_REAL_CON_ESCENAS = 20  # con escenas animadas basta con esto de video real; ellas completan el reel
@@ -1159,6 +1171,35 @@ def chequeos(sel, datos, voz=True):
                              f"(solo en {', '.join(permitidos) or 'ninguno'})."); graves += 1
         if escs[0][0] == 0:
             probs.append("El reel empieza con una escena: el gancho tiene que ser video real."); graves += 1
+    # ---- la fórmula de los ganchos que ya ganaron vistas (además de lo técnico) ----
+    gan = " ".join((sel.get("gancho") or "").split())
+    if sel.get("producto"):  # NUNCA abrir con el producto: que sienta el problema o abra la historia primero
+        for nom in dict.fromkeys([sel["producto"], nombre_corto(sel["producto"])]):
+            nom = " ".join(nom.split()).lower()
+            if nom and gan.lower().startswith(nom):
+                probs.append(f"El gancho abre con «{nom}»: primera regla, el problema o la historia van ANTES del producto.")
+                graves += 1
+                break
+    m = re.search(r"\b([2-5])\s*(cosas|datos|razones|señales|errores|motivos|puntos|claves|tips)\b",
+                  (gan + " " + (sel.get("promesa") or "")).lower())
+    if m:  # promesa contada: si el gancho promete N, en pantalla salen exactamente N (numeros, sin saltos)
+        dados = len({c["paso"] for c in sel["clips"] if str(c.get("paso", "")).isdigit()})
+        if dados != int(m.group(1)):
+            probs.append(f"El gancho promete {m.group(1)} {m.group(2)} y muestra {dados}: la promesa contada se cumple exacta.")
+            graves += 1
+    if sel.get("formato") == "reacciones" and sel["clips"]:  # el formato ganador: su fórmula se puede medir
+        c0 = sel["clips"][0]
+        if not es_escena(c0):
+            d0 = datos.get(c0["archivo"], {}) or {}
+            a, b = c0["desde"], c0["desde"] + c0["segundos"]
+            tipos0 = {x["tipo"] for x in d0.get("tomas", []) if x["inicio"] < b and x["inicio"] + x["dur"] > a}
+            if not (c0.get("habla") or tipos0 & {"persona", "prueba_sonido"}):
+                probs.append("«Reacciones reales» abre con la pregunta del cliente o con Daniel a cámara (voz y cara reales).")
+                graves += 2
+        mitad = len(sel["clips"]) // 2
+        if not any(c.get("audio") for c in sel["clips"][mitad:]):
+            probs.append("El bucle del gancho no se cierra: la reacción del cliente (su voz real) tiene que sonar en la segunda mitad.")
+            graves += 1
     nums = [int(c["paso"]) for c in sel["clips"] if str(c.get("paso", "")).isdigit()]
     if any(b < a for a, b in zip(nums, nums[1:])):
         probs.append("Los pasos van desordenados (un paso vuelve atrás)."); graves += 1
@@ -1182,7 +1223,7 @@ def revisar(sel, datos, permitidos, cfg, log, titulo):
     if cfg["escritor"] != "(reglas, sin IA)" and cfg.get("critico", True):
         try:
             log("estado", f"{titulo}: el crítico está revisando…")
-            sistema = CRITICO.format(titulo=titulo)
+            sistema = CRITICO.format(titulo=titulo) + "\n\n" + lo_que_gusto()
             if con_escenas:
                 sistema += CRITICO_ESCENAS.format(objetivo=int(sel.get("objetivo") or 35))
             crit = escribir_guion(guion_en_texto(sel, datos) + ("\n\nProblemas medidos: " + " ".join(probs) if probs else ""),
@@ -1572,7 +1613,7 @@ def renderizar_escenas(carpeta, sel, nombre, log):
         c = clips[i]
         log("estado", f"«{nombre}»: renderizando escena {k + 1}/{len(idx)} ({c['escena']})…")
         try:
-            mp4 = escenas.render(c["escena"], c["datos"], cache, dur=c["segundos"])
+            mp4 = escenas.render(c["escena"], c["datos"], cache, dur=c["segundos"], log=log)
             seg = c["segundos"]
             try:
                 real = duracion(mp4)
@@ -1646,6 +1687,35 @@ def tts_de(cfg, log):
     return tts
 
 
+MAX_SILENCIO = 0.45      # la pausa que se quita (el umbral del corte a mano que ya habíamos validado: reel14)
+MARGEN_SILENCIO = 0.08   # colchón que queda a cada lado del corte
+ZOOM_SALTO = 1.12        # cada corte alterna el zoom para que el salto se lea como cambio de plano
+
+
+def segmentos_con_ritmo(habla, segundos, max_silencio=MAX_SILENCIO, margen=MARGEN_SILENCIO):
+    """Tramos del clip sin pausas muertas: una pausa > max_silencio entre dos frases dice algo y se recorta
+    dejando `margen` a cada lado (de paso se quita el silencio suelto del borde). Devuelve [(a, b)] relativos
+    al clip, o [] si no hay nada que quitar (sin habla o ninguna pausa pasa el umbral). Con los tiempos de
+    Whisper solo se corta ENTRE frases con texto, nunca dentro de una."""
+    spans = []
+    for h in sorted((habla or []), key=lambda x: x["ini"]):
+        if not (h.get("texto") or "").strip() or h["fin"] - h["ini"] < 0.15:
+            continue
+        if spans and h["ini"] - spans[-1][1] <= 0.12:  # frase pegada a frase: la pausa corta es parte del habla
+            spans[-1] = (spans[-1][0], max(spans[-1][1], h["fin"]))
+        else:
+            spans.append((h["ini"], h["fin"]))
+    if not spans:
+        return []
+    segs, a = [], max(0.0, spans[0][0] - margen)
+    for i in range(len(spans) - 1):
+        if spans[i + 1][0] - spans[i][1] > max_silencio:
+            segs.append((a, min(spans[i][1] + margen, segundos)))
+            a = max(0.0, spans[i + 1][0] - margen)
+    segs.append((a, min(spans[-1][1] + margen, segundos)))
+    return [(round(x, 3), round(y, 3)) for x, y in segs if min(x, y) < y and y - x >= 0.3]
+
+
 def linea_tiempo(carpeta, sel, nombre, cfg, tts=None):
     """La línea de tiempo del reel, neutra: no sabe de CapCut ni de ffmpeg. La consumen los dos exportadores
     (armar_sel -> borrador de CapCut; exportar_mp4 -> video final), así que lo que se ve y se oye es lo mismo
@@ -1656,65 +1726,78 @@ def linea_tiempo(carpeta, sel, nombre, cfg, tts=None):
     voz = cfg.get("voz_en_off", True)
     narrados = {int(n["clip"]) for n in sel.get("narracion", [])}
     clips, inicio, t = [], [], 0.0
+    origen, tramos_de = [], {}  # índices del plan que salieron de cada clip del guion, y su tramo dentro del original
     for i_clip, c in enumerate(sel["clips"]):
-        seg = c["segundos"]
         if es_escena(c):  # escena animada ya renderizada: pantalla completa, sin sonido, sin encuadre ni desenfoque
-            clips.append({"tipo": "escena", "path": c["mp4"], "inicio": t, "segundos": seg, "desde": 0.0, "vol": 0.0,
-                          "escala": 1.0, "material": c.get("material")})
+            clips.append({"tipo": "escena", "path": c["mp4"], "inicio": t, "segundos": c["segundos"],
+                          "desde": 0.0, "vol": 0.0, "escala": 1.0, "material": c.get("material")})
+            inicio.append(t); t += c["segundos"]; origen.append([len(clips) - 1])
+            continue
+        path = os.path.join(carpeta, c["archivo"])
+        if c["foto"]:
+            path = foto_compatible(path)
+        # llenar el 9:16: nada de bandas negras (None = horizontal: fondo desenfocado)
+        esc = encuadre(path, bool(cfg.get("recortar_horizontal")))
+        if c["foto"]:  # zoom lento: nada de fotos quietas
+            clips.append({"tipo": "foto", "path": path, "inicio": t, "segundos": c["segundos"], "desde": 0.0,
+                          "vol": 0.0, "escala": esc})
         else:
-            path = os.path.join(carpeta, c["archivo"])
-            if c["foto"]:
-                path = foto_compatible(path)
-            # llenar el 9:16: nada de bandas negras (None = horizontal: fondo desenfocado)
-            esc = encuadre(path, bool(cfg.get("recortar_horizontal")))
-            if c["foto"]:  # zoom lento: nada de fotos quietas
-                clips.append({"tipo": "foto", "path": path, "inicio": t, "segundos": seg, "desde": 0.0, "vol": 0.0,
-                              "escala": esc})
-            else:
-                # voz en off: el sonido original solo queda donde alguien dice algo clave (clip marcado «audio»)
-                vol = cfg["vol_clips"] if (c.get("audio") or not voz or i_clip not in narrados) else 0.0
-                clips.append({"tipo": "video", "path": path, "inicio": t, "segundos": seg, "desde": c["desde"],
-                              "vol": vol, "escala": esc})
-        inicio.append(t)
-        t += seg
-
+            # voz en off: el sonido original solo queda donde alguien dice algo clave (clip marcado «audio»)
+            vol = cfg["vol_clips"] if (c.get("audio") or not voz or i_clip not in narrados) else 0.0
+            # RITMO: quitar las pausas muertas del habla (recorte del pipeline a mano: pausa > 0.45 s fuera,
+            # zoom alternado para que el salto se lea como cambio de plano). Un clip sin cortes queda igual.
+            pedazos = segmentos_con_ritmo(c.get("habla", []), c["segundos"]) if cfg.get("ritmo", True) else []
+            if sum(b - a for a, b in pedazos) > c["segundos"] - 0.3 and len(pedazos) < 2:  # casi sin ahorro: intacto
+                pedazos = []
+            tramos = pedazos or [(0.0, c["segundos"])]
+            tramos_de[i_clip] = tramos
+            for j, (a, b) in enumerate(tramos):
+                clips.append({"tipo": "video", "path": path, "inicio": t, "segundos": round(b - a, 3),
+                              "desde": round(c["desde"] + a, 3), "vol": vol, "escala": esc,
+                              "paso": c.get("paso"),
+                              "zoom": (ZOOM_SALTO if (esc is not None and j % 2) else None)})
+                inicio.append(t); t += b - a
+            origen.append([len(clips) - n for n in range(len(tramos), 0, -1)])
     overlays = []
 
     def overlay(png, start, dur, pista="textos"):
         overlays.append({"png": png, "inicio": start, "dur": dur, "pista": pista})
 
-    # Gancho (primer clip), chip de cada paso (primer clip del paso) y CTA (último clip)
-    if not es_escena(sel["clips"][0]):
+    # Gancho (primer clip), chip de cada paso (primer clip del paso) y CTA (último tramo de video real)
+    if origen and not es_escena(sel["clips"][0]):
         png_gancho(sel["gancho"], sel.get("promesa", ""), g := os.path.join(out, "gancho.png"))
-        overlay(g, 0, min(4.0, sel["clips"][0]["segundos"]), "gancho")
+        overlay(g, 0, min(4.0, clips[origen[0][0]]["segundos"]), "gancho")
     cues, paso_visto = [], set()
     for i, c in enumerate(sel["clips"]):
         p = c.get("paso", "")
         if p in fmt["pasos"] and p not in paso_visto and i > 0:
             paso_visto.add(p)  # una escena que abre el paso lo consume: no hay chip, ni tarde en otro clip
+            k = origen[i][0]
             if not es_escena(c):
                 num = p if sel.get("formato") == "asi_compras" else str(len(paso_visto))
                 titulo = re.sub(r"^Dato \d+$", f"Dato {num}", fmt["pasos"][p])
                 png_paso(num, titulo, png := os.path.join(out, f"paso{p}.png"), fmt["kicker"])
-                overlay(png, inicio[i], min(3.5, c["segundos"]))
-            cues.append(inicio[i])
+                overlay(png, inicio[k], min(3.5, clips[k]["segundos"]))
+            cues.append(inicio[k])
     # CTA: nunca encima de una escena (taparía su texto). Si el reel cierra con la escena «cta», ella ya es el cierre;
     # si cierra con otra escena, la tarjeta va al final del último clip de video real (si no hay, no va).
     ult = sel["clips"][-1]
     cta_ini = t - min(ult["segundos"], 4.0)
     if not es_escena(ult):
-        j = len(sel["clips"]) - 1
+        i_sel = len(sel["clips"]) - 1
     elif ult["escena"] == "cta":
-        j = None
+        i_sel = None  # la escena ya es el cierre: la tarjeta no va
     else:
-        j = next((i for i in range(len(sel["clips"]) - 1, -1, -1) if not es_escena(sel["clips"][i])), None)
-    if j is not None:
-        fin = inicio[j] + sel["clips"][j]["segundos"]
-        cta_ini = fin - min(sel["clips"][j]["segundos"], 4.0)
+        i_sel = next((i for i in range(len(sel["clips"]) - 1, -1, -1) if not es_escena(sel["clips"][i])), None)
+    if i_sel is not None:
+        k = origen[i_sel][-1]  # el último tramo: el ritmo pudo haber partido el clip
+        fin = inicio[k] + clips[k]["segundos"]
+        cta_ini = fin - min(clips[k]["segundos"], 4.0)
         png_cta(cta := os.path.join(out, "cta.png"))
         overlay(cta, cta_ini, fin - cta_ini, "cta")
 
-    tramos_escena = [(inicio[i], inicio[i] + c["segundos"]) for i, c in enumerate(sel["clips"]) if es_escena(c)]
+    tramos_escena = [(inicio[origen[i][0]], inicio[origen[i][0]] + c["segundos"])
+                     for i, c in enumerate(sel["clips"]) if es_escena(c)]
     # Subtítulos automáticos de la voz real: en los clips que suenan (sin voz en off encima) se escribe lo que la
     # persona dice, en trozos cortos y grandes. Se omiten donde ya hay narración para no poner dos textos a la vez.
     y_sub = Y_SUBS.get(cfg.get("subs_pos"), Y_VOZ)
@@ -1725,15 +1808,20 @@ def linea_tiempo(carpeta, sel, nombre, cfg, tts=None):
         for a, dur, texto in subtitulos(c.get("habla", [])):
             if a >= c["segundos"]:
                 continue
-            subt.append((inicio[i] + a, min(dur, c["segundos"] - a), texto))
+            # el ritmo pudo partir el clip: cada subtítulo cae dentro de su tramo (no cruza cortes: nace de una frase)
+            for k, (pa, pb) in zip(origen[i], tramos_de[i]):
+                p, f2 = max(pa, a), min(pb, a + dur)
+                if f2 - p > 0.12:
+                    subt.append((inicio[k] + (p - pa), f2 - p, texto))
 
     # Narración (voz en off). Sobre video real va donde siempre; si toca una escena o chocaría con un subtítulo,
     # baja a la franja libre de abajo. El TEXTO nunca se sale de su clip (cortaría encima del texto de otro);
     # el AUDIO suena entero y la frase siguiente espera a que termine.
     narr, fin_ocupado = [], 0.0
     for n in sel.get("narracion", []):
-        base = inicio[int(n["clip"])]
-        fin_clip = base + sel["clips"][int(n["clip"])]["segundos"]
+        k = origen[int(n["clip"])][0]  # los clips narrados no llevan habla (regla de la voz real): no se parten
+        base = inicio[k]
+        fin_clip = base + clips[k]["segundos"]
         start = max(base + float(n.get("en", 0.3)), fin_ocupado)
         dur = max(1.5, len(n["texto"].split()) * 0.38)  # ~2,6 palabras por segundo
         dur = min(dur, fin_clip - start)
@@ -1750,7 +1838,7 @@ def linea_tiempo(carpeta, sel, nombre, cfg, tts=None):
                      "y": Y_VOZ_ESCENA if (sobre_escena or choca) else Y_VOZ, "wav": wav, "dur_voz": dur_voz})
         fin_ocupado = start + max(dur, dur_voz) + 0.1
 
-    drop = next((inicio[i] for i, c in enumerate(sel["clips"]) if c.get("paso") == "3"), t / 3)
+    drop = next((inicio[origen[i][0]] for i, c in enumerate(sel["clips"]) if c.get("paso") == "3"), t / 3)
     return {"nombre": nombre, "out": out, "total": t, "clips": clips, "overlays": overlays, "narracion": narr,
             "subtitulos": [{"inicio": s, "dur": d, "texto": x,
                             "y": Y_SUB_CON_CTA if y_sub > Y_SUB_CON_CTA and any(
@@ -1800,9 +1888,11 @@ def armar_sel(carpeta, sel, nombre, cfg, log):
             seg.add_keyframe(cc.KeyframeProperty.uniform_scale, tim(0), base)
             seg.add_keyframe(cc.KeyframeProperty.uniform_scale, tim(f"{c['segundos']}s"), round(base * 1.15, 3))
         else:
+            z = c.get("zoom") or 1.0  # el zoom del jump cut también en CapCut: el borrador queda como el MP4
+            sc = (esc or 1.0) * z if esc is not None else None
             seg = cc.VideoSegment(c["path"], tr, volume=c["vol"],
                                   source_timerange=trange_seconds(c["desde"], duration=c["segundos"]),
-                                  clip_settings=cc.ClipSettings(scale_x=esc, scale_y=esc) if esc and esc != 1.0 else None)
+                                  clip_settings=cc.ClipSettings(scale_x=sc, scale_y=sc) if sc and sc != 1.0 else None)
         if esc is None:
             seg.add_background_filling("blur", 0.375)
         script.add_segment(seg, "video")

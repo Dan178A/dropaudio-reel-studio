@@ -53,6 +53,9 @@ def _cuadros(plan):
 def _segmento(c, n, destino):
     seg = n / FPS
     vf = DESENFOQUE if c["escala"] is None else LLENAR
+    z = c.get("zoom") or 1.0
+    if z > 1.001 and c["tipo"] == "video":  # zoom del jump cut: recorte un poco arriba del centro (la cara queda)
+        vf += f",crop=iw/{z:.3f}:ih/{z:.3f}:(iw-ow)/2:(ih-oh)*0.35,scale={W}:{H}"
     if c["tipo"] == "foto":  # zoom lento de 1 a 1,15 (se amplía antes para que no tiemble)
         entrada = ["-loop", "1", "-framerate", str(FPS), "-t", f"{seg:.3f}", "-i", c["path"]]
         vf += (f",scale={W * 2}:{H * 2},zoompan=z='1+0.15*on/{n}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"

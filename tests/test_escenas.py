@@ -130,7 +130,8 @@ class _Proc:
         self.ej.timeouts.append(timeout)
         if self.ej.colgado and not self.matado:
             raise subprocess.TimeoutExpired(self.cmd, timeout)
-        self.returncode = self.ej.rc
+        # el check sale bien salvo en el test del propio chequeo: su rc va aparte del rc del render
+        self.returncode = (0 if self.ej.check_rc is None else self.ej.check_rc) if "check" in self.cmd else self.ej.rc
         return self.ej.out, ""
 
     def kill(self):
@@ -138,9 +139,10 @@ class _Proc:
 
 
 class _Ejec:
-    def __init__(self, rc=0, out="", crear=True, colgado=False):
+    def __init__(self, rc=0, out="", crear=True, colgado=False, check_rc=None):
         self.llamadas, self.timeouts, self.procs = [], [], []
         self.rc, self.out, self.crear, self.colgado = rc, out, crear, colgado
+        self.check_rc = check_rc  # None = el check sale bien salvo en el test del propio chequeo
 
     def __call__(self, cmd, **kw):
         self.llamadas.append((cmd, kw))
@@ -148,6 +150,10 @@ class _Ejec:
         self.html = open(os.path.join(tmp, "index.html"), encoding="utf-8").read()
         self.vars = json.load(open(os.path.join(tmp, "vars.json"), encoding="utf-8"))
         self.tiene = {d: os.path.isdir(os.path.join(tmp, d)) for d in ("fonts", "vendor", "productos")}
+        if "check" in cmd:
+            self.procs.append(_Proc(self, cmd))
+            self.procs[-1].returncode = 0 if self.check_rc is None else self.check_rc
+            return self.procs[-1]
         if self.crear and not self.colgado:
             with open(cmd[cmd.index("--output") + 1], "wb") as f:
                 f.write(b"mp4")
@@ -161,11 +167,12 @@ def test_render_comando_cwd_vars_y_duracion(monkeypatch, tmp_path):
     monkeypatch.setattr(es.shutil, "which", lambda n: "C:/n/npx.cmd")
     datos = es.validar_escena("para_quien", {"producto": "KZ Castor Pro (Bass)", "para": "bajos"}, PRECIOS)
     ruta = es.render("para_quien", datos, str(tmp_path), dur=6.4)
-    cmd, kw = ej.llamadas[0]
+    chequeo, cmd, kw = ej.llamadas[0][0], ej.llamadas[1][0], ej.llamadas[1][1]  # primero check, después render
+    assert chequeo[1:4] == ["--yes", "hyperframes@0.8.77", "check"] and chequeo[-1] == "--json"
     assert cmd[1:5] == ["--yes", "hyperframes@0.8.77", "render", "--variables-file"]
     assert cmd[5] == "vars.json" and cmd[6:8] == ["--quality", "looks"]
     assert os.path.isabs(cmd[cmd.index("--output") + 1])
-    assert ej.timeouts == [300] and os.path.isabs(kw["cwd"])
+    assert ej.timeouts[0] == 120 and ej.timeouts[-1] == 300 and os.path.isabs(kw["cwd"])
     assert 'data-duration="6.4"' in ej.html
     assert ej.vars["imagen"] == "productos/kz-castor-pro-bass.webp"
     assert all(ej.tiene.values())
@@ -186,9 +193,9 @@ def test_render_cache_evita_subprocess(monkeypatch, tmp_path):
     monkeypatch.setattr(es.shutil, "which", lambda n: "npx")
     a = es.render("cta", {"linea": "Hola"}, str(tmp_path))
     b = es.render("cta", {"linea": "Hola"}, str(tmp_path))
-    assert a == b and len(ej.llamadas) == 1
+    assert a == b and len(ej.llamadas) == 2  # check + render una sola vez; la segunda va de caché
     es.render("cta", {"linea": "Hola"}, str(tmp_path), dur=7.0)  # otra duración, otra clave
-    assert len(ej.llamadas) == 2
+    assert len(ej.llamadas) == 4
 
 
 def test_render_error_con_ultimas_lineas(monkeypatch, tmp_path):
@@ -208,6 +215,16 @@ def test_render_sin_internet_mensaje_propio(monkeypatch, tmp_path):
         es.render("cta", {"linea": "x"}, str(tmp_path))
 
 
+def test_render_fallido_de_chequeo_no_llega_a_renderizar(monkeypatch, tmp_path):
+    ej = _Ejec(check_rc=1, out='{"findings": [{"message": "texto fuera del área"}]}', crear=False)
+    monkeypatch.setattr(es.subprocess, "Popen", ej)
+    monkeypatch.setattr(es.shutil, "which", lambda n: "npx")
+    with pytest.raises(RuntimeError, match="chequeo fino") as e:
+        es.render("cta", {"linea": "x"}, str(tmp_path))
+    assert "fuera del área" in str(e.value) and len(ej.llamadas) == 1  # el render ni se llamó
+    assert not [f for f in os.listdir(tmp_path) if f.endswith((".mp4", ".part"))]
+
+
 def test_render_timeout_mata_el_arbol(monkeypatch, tmp_path):
     ej = _Ejec(colgado=True)
     matados = []
@@ -217,7 +234,7 @@ def test_render_timeout_mata_el_arbol(monkeypatch, tmp_path):
     monkeypatch.setattr(es.sys, "platform", "win32")
     with pytest.raises(RuntimeError, match="tardó más de 300 s"):
         es.render("cta", {"linea": "x"}, str(tmp_path))
-    assert ej.timeouts[0] == 300 and len(ej.timeouts) == 2  # tras matar, se recogen las tuberías
+    assert ej.timeouts[0] == 120 and ej.timeouts[2] == 300 and len(ej.timeouts) == 4  # check (120) + render (300), cada uno con su recolección
     assert matados and matados[0][0] == ["taskkill", "/T", "/F", "/PID", "4321"]
     assert matados[0][1]["creationflags"] == 0x08000000
     assert ej.procs[0].matado
