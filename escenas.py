@@ -12,9 +12,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HYPERFRAMES = "0.8.77"
 TIMEOUT_RENDER = 300  # segundos
+TIMEOUT_CHECK = 120   # el chequeo fino (lint + navegador) corre antes de cada render nuevo: no puede tardar más que él
 CREAR = 0x08000000  # CREATE_NO_WINDOW (el mismo valor que reel_studio.CREAR): sin ventanas de consola en Windows
 _RE_DURACION = r'(<div id="root"[^>]*?data-duration=")[0-9.]+(")'
 
@@ -288,6 +290,109 @@ def _matar_arbol(proc):
         pass
 
 
+def _cmd_hf(*args):
+    """El comando CLI fijado a la MISMA versión que el render (una sola caché de paquete y de navegador)."""
+    npx = shutil.which("npx")
+    if not npx:
+        raise RuntimeError("No se encontró npx: instala Node 22 o superior.")
+    return [npx, "--yes", "hyperframes@" + HYPERFRAMES, *args]
+
+
+# ------------------------------------------------------------------ editor fino (ciclo de la CLI de HyperFrames)
+def check(tipo, datos, dur, log=None):
+    """El chequeo de la CLI sobre la escena ensamblada, ANTES de gastar el render: `npx hyperframes check` corre
+    lint, errores en runtime, layout y contraste; sus hallazgos persistentes no entran al reel. Devuelve (ok, resumen).
+    Si el CHEQUEO no puede correr (sin conexión la primera vez, sin navegador), no bloquea: se avisa y se sigue,
+    igual que todo lo demás del sistema — una herramienta que falta nunca debe tumba un reel que se podría armar."""
+    if not shutil.which("npx"):
+        return True, "(sin npx: chequeo omitido)"
+    try:
+        with tempfile.TemporaryDirectory(prefix="escena_check_", ignore_cleanup_errors=True) as tmp:
+            _ensamblar(tipo, datos, dur, tmp)
+            try:
+                rc, texto = _ejecutar(_cmd_hf("check", "--json"), tmp, TIMEOUT_CHECK)
+            except subprocess.TimeoutExpired:
+                _aviso(log, "el chequeo fino no respondió en %d s; la escena se renderiza sin él" % TIMEOUT_CHECK)
+                return True, ""
+            except RuntimeError as e:
+                _aviso(log, "no pude correr el chequeo fino (%s); la escena se renderiza sin él" % e)
+                return True, ""
+            if rc == 0:
+                return True, ""
+            if re.search(r"ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNREFUSED|ECONNRESET|network", texto, re.I) \
+                    and "hyperframes" in texto.lower():
+                _aviso(log, "el chequeo fino no pudo correr sin conexión; la escena se renderiza sin él")
+                return True, ""
+            resumen = _hallazgos(texto)
+            return False, resumen or "hallazgos persistentes (lint, runtime o contraste)"
+    except Exception as e:  # montar el proyecto de chequeo tampoco puede tumba el render
+        _aviso(log, "el chequeo fino no pudo correr (%s); la escena se renderiza sin él" % e)
+        return True, ""
+
+
+def _aviso(log, mensaje):
+    if log:
+        try:
+            log("error", mensaje)
+        except Exception:
+            pass
+
+
+def _hallazgos(texto):
+    """Los mensajes de los hallazgos desde la salida --json de check, o las últimas líneas si no parsea."""
+    m = re.search(r"\{.*\}", texto, re.S)
+    if not m:
+        return "\n".join(t.strip() for t in texto.strip().splitlines()[-8:] if t.strip())
+    try:
+        d = json.loads(m.group(0))
+    except ValueError:
+        return "\n".join(t.strip() for t in texto.strip().splitlines()[-8:] if t.strip())
+    out = []
+    for fila in (d.get("findings") or d.get("problems") or d.get("messages") or []):
+        msg = fila.get("message") if isinstance(fila, dict) else str(fila)
+        if msg and msg not in out:
+            out.append(msg)
+    return "\n".join(out[:8])
+
+
+def _url_viva(url, intentos=20, pausa=0.5):
+    """True cuando el Studio responde 200 (con reintentos: el servidor tarda un poco en levantarse)."""
+    import urllib.error
+    import urllib.request
+    for _ in range(intentos):
+        try:
+            with urllib.request.urlopen(url, timeout=3) as r:
+                if r.status == 200:
+                    return True
+        except (OSError, urllib.error.URLError, ValueError):
+            pass
+        time.sleep(pausa)
+    return False
+
+
+def abrir_studio(tipo, datos, dur):
+    """Abre la escena en el Studio de HyperFrames — el editor fino: timeline vivo, seek a cualquier cuadro y
+    revisión visual antes de que la escena entre al reel. Devuelve la URL (http://127.0.0.1:…/#project/…) ya
+    respondiendo 200, o RuntimeError con el motivo. La escena se ensambla en %TEMP% (reensamblada en cada
+    petición: si cambian los textos en el Guion, el Studio al recargar la página la muestra nueva)."""
+    carpeta = os.path.join(tempfile.gettempdir(), "ReelStudio_escenas", "%s-%s" % (re.sub(r"\W+", "-", tipo), dur))
+    os.makedirs(carpeta, exist_ok=True)
+    _ensamblar(tipo, datos, dur, carpeta)
+    try:
+        rc, texto = _ejecutar(_cmd_hf("preview", "--background"), carpeta, 60)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("El Studio no levantó en 60 s para «%s»." % tipo)
+    if rc != 0:
+        raise RuntimeError("El Studio no arrancó para «%s»: %s" % (tipo, "\n".join(texto.strip().splitlines()[-6:])))
+    m = re.search(r"https?://127\.0\.0\.1:\d+\S*", texto)
+    if not m:
+        raise RuntimeError("El Studio no devolvió URL. Salida: " + "\n".join(texto.strip().splitlines()[-6:]))
+    url = m.group(0)
+    if not _url_viva(url):
+        raise RuntimeError("El Studio no respondió en la URL %s." % url)
+    return url
+
+
 def _ejecutar(cmd, cwd, timeout):
     """(código de salida, stdout+stderr) del comando; RuntimeError si no arranca. TimeoutExpired si se pasa del
     tiempo (tras matar todo el árbol de procesos)."""
@@ -308,8 +413,10 @@ def _ejecutar(cmd, cwd, timeout):
     return proc.returncode, (out or "") + "\n" + (err or "")
 
 
-def render(tipo, datos, cache_dir, dur=None):
-    """Ruta del .mp4 de la escena (de la caché si ya existe). `datos` ya validados."""
+def render(tipo, datos, cache_dir, dur=None, log=None):
+    """Ruta del .mp4 de la escena (de la caché si ya existe). `datos` ya validados. Antes de cada render nuevo
+    corre el chequeo fino de la CLI (``check``): si encuentra defectos persistentes, la escena se omite (arriba,
+    en renderizar_escenas, se avisa) y no entra al reel. Si el chequeo no puede correr, se avisa y se renderiza."""
     if tipo not in catalogo():
         raise RuntimeError("Tipo de escena desconocido: %s" % tipo)
     if dur is None:
@@ -318,15 +425,16 @@ def render(tipo, datos, cache_dir, dur=None):
     destino = os.path.abspath(os.path.join(cache_dir, _clave(tipo, datos, dur)[:24] + ".mp4"))
     if os.path.isfile(destino) and os.path.getsize(destino) > 0:
         return destino
-    npx = shutil.which("npx")
-    if not npx:
-        raise RuntimeError("No se encontró npx: instala Node 22 o superior.")
+    ok, resumen = check(tipo, datos, dur, log=log)
+    if not ok:
+        raise RuntimeError("Falló el chequeo fino de la escena «%s»:\n%s" % (tipo, resumen))
+    if os.path.isfile(destino) and os.path.getsize(destino) > 0:
+        return destino  # otro render la terminó mientras se chequeaba
     # ignore_cleanup_errors: si Chromium aún retiene algún archivo al salir, no se pierde un render que salió bien
     with tempfile.TemporaryDirectory(prefix="escena_", ignore_cleanup_errors=True) as tmp:
         _ensamblar(tipo, datos, dur, tmp)
         salida = os.path.join(tmp, "salida.mp4")
-        cmd = [npx, "--yes", "hyperframes@" + HYPERFRAMES, "render", "--variables-file", "vars.json",
-               "--quality", "looks", "--output", salida]
+        cmd = _cmd_hf("render", "--variables-file", "vars.json", "--quality", "looks", "--output", salida)
         try:
             rc, texto = _ejecutar(cmd, tmp, TIMEOUT_RENDER)
         except subprocess.TimeoutExpired:

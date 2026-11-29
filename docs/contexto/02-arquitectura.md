@@ -33,6 +33,11 @@ flowchart LR
 | `studio_web.py` | Servidor local: estado, tareas en segundo plano, `/media` (reproductor con Range y copias HEVC→H.264), miniaturas, etiquetas, catálogo |
 | `studio.html` | Interfaz: 3 pasos, pestañas Etiquetar · Tomas · Guion · Registro, reproductor con marcas |
 | `reel_studio.py` | Motor: analizar, etiquetas, planear serie, guiones, voz en off, crítico, PNG de marca, armar en CapCut |
+| `ganchos.py` | La estrategia de ganchos y los que YA ganaron (medidos), en un solo punto: alimenta los prompts, «Sugerir ganchos» y el crítico |
+| `resultados.py` | El ciclo de resultados: vistas de cada reel publicado (en `rutas.datos()/resultados.json`) vuelven al sistema |
+| `render_mp4.py` | El MP4 terminado desde la línea de tiempo: cuerpo, audio (voz + música + master -14 LUFS) y capas |
+| `voz_tts.py` / `entrega_audio.py` | Voz en off con edge-tts (con caché y fail-soft) y pista de voz con duck y master a norma |
+| `copys.py` | Caption + primer comentario por reel, con CTA fijo, precios solo del catálogo |
 | `gen_music.py` | Música propia sintetizada (numpy, 128 BPM, sin derechos) |
 | `productos.json` | 20 productos con precio, descripción, «ideal para» y badge, sacados de la landing |
 | `Crear_exe.bat` | Empaqueta con PyInstaller → `dist\ReelStudio\ReelStudio.exe` |
@@ -91,6 +96,43 @@ Las etiquetas se aplican **al usar** el análisis (`aplicar_etiquetas`), así qu
 2. **Editor exigente (modelo de texto):** recibe el guion clip por clip (qué se ve, qué se dice, qué narra la voz), pone nota 0-10, veredicto (publicar / mejorar / descartar) y, si se puede mejorar con el mismo material, devuelve el guion corregido. La corrección solo se aplica si no empeora lo medible.
 
 **Respaldo del modelo (`escribir_guion`):** pide en streaming y prueba de lo más estricto a lo más simple: esquema JSON sin razonamiento → esquema → `json` → texto libre. Corta si pasa de 15 000 caracteres o de 10 minutos.
+
+## La fórmula de los ganchos (29 nov 2026)
+
+Lo que manda lo aprendió de las vistas: reel26 «Preguntó si servían para gaming… y mira su reacción» llego a
+1196 orgánicas; lo normal era 100-200. Así que ahora:
+
+- `ganchos.ESTRATEGIA` entra en el prompt del guion y en el crítico: el reel hace sentir el problema o abre una
+  historia ANTES de nombrar el producto, y el patrón ganador es «pregunta real de un cliente sin resolver +
+  promete su reacción» (bucle que se cierra con la voz real).
+- `resultados.json` guarda las vistas por reel (y por gancho de prueba A/B/C/D). Los ganadores suben a los
+  prompts como «LO QUE YA GUSTÓ» y encabezan «Sugerir ganchos» en la interfaz.
+- El crítico penaliza, además de lo técnico: gancho que abre con el producto, promesa contada incumplida
+  («3 cosas» y salen 2), y en «Reacciones reales», gancho sin gente/voz real y bucle sin cerrar (la reacción
+  no suena en la segunda mitad).
+- En el Guion hay un bloque «Vistas» para anotar cómo le fue a cada reel al día siguiente de publicarlo.
+
+## El ritmo (jump cuts)
+
+`linea_tiempo` admite `cfg["ritmo"]`: cuando un clip tiene habla, una pausa entre frases de más de 0,45 s se
+quita (con margen de 0,08 s) y cada corte alterna zoom 1,12× (recortado arriba del centro) para que el salto
+se lea como cambio de plano — la receta que se validó a mano en reel14. Subtítulos, narración, chips, CTA y
+drop se remapean a los tramos nuevos; se apaga con `"ritmo": false` en `studio_config.json`.
+
+## El ciclo fino de la CLI de HyperFrames (29 nov 2026)
+
+Las escenas animadas ya se renderizaban con `npx hyperframes render` (pin `0.8.77`); ahora usan el ciclo de
+edición fino de la CLI, tal como manda su skill:
+
+- **Check antes del render** (`npx hyperframes check --json`): en cada render nuevo de escena corre primero
+  lint + errores en runtime + layout + contraste. Hallazgos persistentes → la escena se omite con su motivo en
+  el Registro (antes un defecto de texto salía metido en el reel). Si el chequeo no puede correr (sin conexión
+  la primera vez, sin navegador), se avisa y se renderiza igual: fail-soft, como todo el sistema.
+- **Editor fino en el Guion**: el botón «Editor fino (Studio)» en cada clip de escena ensambla la escena con
+  los datos actuales en `%TEMP%\ReelStudio_escenas\` y la abre en el Studio de HyperFrames (`hyperframes
+  preview --background`, URL verificada con HTTP 200): timeline vivo para revisar la escena antes de exportar.
+- La URL del Studio se ensambla con los datos del guion al pulsar: si editaste los textos, recarga la página
+  del Studio y la versión nueva aparece.
 
 ## Armado en CapCut (`armar_sel`)
 

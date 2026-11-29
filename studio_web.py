@@ -5,6 +5,7 @@ Solo escucha en tu PC (127.0.0.1): nadie más en la red puede abrirla.
 
 Ejecutar:  python studio_web.py      (o doble clic en Reel_Studio.bat)
 """
+import copys
 import json, os, subprocess, sys, threading, time, traceback, webbrowser, hashlib, tempfile
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -15,6 +16,8 @@ import actualizador
 import rutas
 import ollama_catalogo
 import version
+import ganchos
+import resultados
 
 PUERTO = 8765
 # BASE: donde viven tus datos (config, log, fuentes). RES: archivos de la app (html). En el .exe BASE (%APPDATA%\ReelStudio) y
@@ -29,7 +32,11 @@ CFG = {"carpeta": rutas.videos_defecto(), "vision": "gemma3:4b", "jev": "nimble:
        "escritor": "glm-5.3:cloud", "whisper": "small", "paso": 3.0, "minimo": 0.5, "drafts": core.CAPCUT_DRAFTS,
        "vol_clips": 1.0, "vol_musica": 0.25, "musica": True, "nombre": "reel_auto_01", "rehacer": False,
        "simultaneos": 6, "saltar_repetidos": True, "formatos": list(core.ORDEN_FORMATOS), "max_por_formato": 2, "catalogo": [],
-       "voz_en_off": True, "critico": True, "escenas": True, "duracion_objetivo": 35}
+       "voz_en_off": True, "critico": True, "escenas": True, "duracion_objetivo": 35,
+       # salida MP4: voz en off gratis (edge-tts), subtítulos de la voz real al medio y recorte de videos horizontales
+       "voz_tts": True, "voz_nombre": "es-VE-SebastianNeural", "subs_pos": "medio", "recortar_horizontal": False,
+       # ritmo: quitar las pausas muertas del habla (>0.45 s) con jump cuts y zoom alternado
+       "ritmo": True}
 if os.path.exists(CFG_FILE):
     CFG.update(json.load(open(CFG_FILE, encoding="utf-8")))
 
@@ -61,7 +68,7 @@ if importar_productos()[0]:  # la primera vez (o si la tienda tiene modelos nuev
 
 LOCK = threading.Lock()
 JOB = {"tarea": None, "corriendo": False, "hecho": 0, "total": 0, "mensaje": "", "ok": None, "inicio": 0, "fin": 0}
-LOG, ESTADO = [], {"analisis_v": 0, "guion_v": 0, "etiq_v": 0, "modelos": [], "borrador": None, "update": None}
+LOG, ESTADO = [], {"analisis_v": 0, "guion_v": 0, "etiq_v": 0, "modelos": [], "borrador": None, "update": None, "mp4": None}
 
 
 def guardar_cfg():
@@ -210,6 +217,29 @@ def t_armar():
                           "nombre": ", ".join(n for n, _ in hechos), "dur": round(sum(t for _, t in hechos), 1),
                           "carpeta": CFG["carpeta"]}
     return f"{len(hechos)} borradores creados en CapCut: " + ", ".join(n for n, _ in hechos) + "."
+
+
+def t_exportar(i=None, previa=False):
+    """MP4 de toda la serie (i=None) o de un reel; con previa, el borrador rápido con la guía del área segura."""
+    hechos = core.exportar_serie(CFG["carpeta"], CFG, evento, None if i is None else {i}, previa)
+    ESTADO["mp4"] = {"previa": previa, "v": int(time.time()), "ruta_previa": hechos[0]["archivo"] if previa else None,
+                     "carpeta": os.path.join(CFG["carpeta"], core.CARPETA_LISTOS),
+                     "archivos": [{"nombre": os.path.basename(h["archivo"]), "segundos": h["segundos"],
+                                   "medidas": h["medidas"], "avisos": h["avisos"], "gancho": h.get("gancho")} for h in hechos]}
+    if previa:
+        return "Vista previa lista (las zonas rojas son lo que tapa Instagram)."
+    malos = sum(bool(h["avisos"]) for h in hechos)
+    return (f"{len(hechos)} MP4 en «{core.CARPETA_LISTOS}», cada reel con su copy en un .txt"
+            + (f" · {malos} con aviso de audio (mira el Registro)" if malos else "") + ".")
+
+
+def escribir_con_modelo(prompt):
+    """Una frase del modelo de texto elegido (para el copy). Lanza si no hay modelo o falla: copys usa sus reglas."""
+    modelo = CFG.get("escritor") or ""
+    if not modelo or modelo.startswith("("):
+        raise RuntimeError("sin modelo de texto")
+    return core.ollama("/api/generate", {"model": modelo, "prompt": prompt, "stream": False, "think": False},
+                       timeout=60)["response"]
 
 
 def t_revisar():
@@ -370,9 +400,10 @@ class H(BaseHTTPRequestHandler):
             with LOCK:
                 job = dict(JOB); log = LOG[-120:]
             out = {"version": version.__version__, "cfg": CFG, "archivos": archivos(), "modelos": ESTADO["modelos"], "job": job, "log": log,
-                   "borrador": ESTADO["borrador"], "analisis_v": ESTADO["analisis_v"], "guion_v": ESTADO["guion_v"],
+                   "borrador": ESTADO["borrador"], "mp4": ESTADO["mp4"], "analisis_v": ESTADO["analisis_v"], "guion_v": ESTADO["guion_v"],
                    "etiq_v": ESTADO["etiq_v"], "update": ESTADO["update"],
-                   "ahora": time.time(), "escenas": estado_escenas()}
+                   "ahora": time.time(), "escenas": estado_escenas(),
+                   "resultados": resultados.leer()["reels"], "ganadores": resultados.bloque_texto()}
             if v != ESTADO["analisis_v"]:
                 a = leer("analisis.json")
                 out["analisis"] = core.aplicar_etiquetas(a, core.leer_etiquetas(CFG["carpeta"]), CFG["catalogo"]) if a else a
@@ -383,7 +414,10 @@ class H(BaseHTTPRequestHandler):
                 out["guion"] = core.leer_serie(CFG["carpeta"], CFG.get("nombre", "reel_auto_01"))
             if q.get("fmt"):
                 out["formatos"] = {k: {"titulo": f["titulo"], "kicker": f["kicker"], "pasos": f["pasos"],
-                                       "nucleo": f["nucleo"]} for k, f in core.FORMATOS.items()}
+                                       "nucleo": f["nucleo"],
+                                       # «Sugerir ganchos»: primero los que ya ganaron vistas, después los del formato
+                                       "ganchos": ganchos.sugerir(k)}
+                                   for k, f in core.FORMATOS.items()}
                 out["orden_formatos"] = core.ORDEN_FORMATOS
                 try:
                     out["catalogo_escenas"] = escenas.catalogo()
@@ -391,7 +425,14 @@ class H(BaseHTTPRequestHandler):
                     out["catalogo_escenas"] = {}
             self._json(out)
         elif u.path == "/media":  # video/foto para el reproductor, con soporte de Range (para adelantar)
-            p = archivo_media(q.get("f", [""])[0], q.get("proxy", ["0"])[0] == "1")
+            if q.get("previa"):  # la vista previa del último reel revisado
+                p = (ESTADO["mp4"] or {}).get("ruta_previa")
+            elif q.get("listo"):  # un MP4 ya exportado
+                p = os.path.join(CFG["carpeta"], core.CARPETA_LISTOS, os.path.basename(q["listo"][0]))
+            else:
+                p = archivo_media(q.get("f", [""])[0], q.get("proxy", ["0"])[0] == "1")
+            if p and not os.path.exists(p):
+                p = None
             if not p:
                 self.send_response(404); self.end_headers(); return
             tam = os.path.getsize(p); ini, fin = 0, tam - 1
@@ -512,6 +553,49 @@ class H(BaseHTTPRequestHandler):
                 CFG["catalogo"] = cat; guardar_cfg()
                 ESTADO["etiq_v"] += 1; ESTADO["analisis_v"] += 1
                 self._json({"ok": True, "catalogo": cat})
+            elif u.path == "/api/exportar":  # {"i": n | null, "previa": bool}: MP4 de un reel o de toda la serie
+                b = self._body(); i = b.get("i")
+                ok = lanzar("exportar", lambda: t_exportar(None if i is None else int(i), bool(b.get("previa"))))
+                self._json({"ok": ok}, 200 if ok else 409)
+            elif u.path == "/api/copy":  # {"i": n}: caption + primer comentario de ese reel (se guarda en el guion)
+                i = int(self._body().get("i", 0))
+                serie = core.leer_serie(CFG["carpeta"], CFG.get("nombre", "reel_auto_01"))
+                serie["videos"][i]["copy"] = copys.generar(serie["videos"][i], CFG["catalogo"], escribir_con_modelo)
+                core.guardar_serie(CFG["carpeta"], serie); ESTADO["guion_v"] += 1
+                self._json({"ok": True, "guion": serie, "guion_v": ESTADO["guion_v"]})
+            elif u.path == "/api/abrir_listos":  # abre la carpeta de los MP4 en el Explorador
+                c = os.path.join(CFG["carpeta"], core.CARPETA_LISTOS)
+                ok = os.path.isdir(c) and hasattr(os, "startfile")
+                if ok:
+                    os.startfile(c)
+                self._json({"ok": ok, "carpeta": c})
+            elif u.path == "/api/resultados":  # vistas del reel publicado: {"nombre", "vistas", "me_gusta", "fecha"...,
+                # "variantes": {"C": {"gancho": "...", "vistas": 1196}} — alimenta lo que el sistema promociona
+                b = self._body()
+                nombre = (b.get("nombre") or "").strip()
+                if not nombre:
+                    return self._json({"ok": False, "error": "Falta el nombre del reel."}, 400)
+                reg = resultados.registrar(nombre, b)
+                if isinstance(b.get("variantes"), dict) and b["variantes"]:
+                    resultados.variantes_def(nombre, b["variantes"])
+                    reg = resultados.leer()["reels"][nombre]
+                self._json({"ok": True, "reel": reg})
+            elif u.path == "/api/editor_fino":  # {"i": reel, "c": clip}: abre la escena en el Studio de
+                # HyperFrames (el editor fino: timeline vivo y revisión visual antes de que entre al reel)
+                b = self._body()
+                ok_node, motivo = escenas.disponible()
+                if not ok_node:
+                    return self._json({"ok": False, "error": motivo}, 400)
+                serie = core.leer_serie(CFG["carpeta"], CFG.get("nombre", "reel_auto_01"))
+                try:
+                    c = serie["videos"][int(b.get("i", 0))]["clips"][int(b.get("c", 0))]
+                except (IndexError, ValueError, TypeError, KeyError):
+                    return self._json({"ok": False, "error": "No encontré esa escena en el guion."}, 400)
+                datos = core.validar_escena_clip(c, CFG.get("catalogo", []))
+                if not datos:
+                    return self._json({"ok": False, "error": motivo_escena(c, CFG.get("catalogo", []))}, 400)
+                url = escenas.abrir_studio(c["escena"], datos["datos"], datos["segundos"])
+                self._json({"ok": True, "url": url})
             elif u.path == "/api/completar_voz":  # {"i": n}: rellena los huecos de voz en off de ese reel
                 i = int(self._body().get("i", 0))
                 serie = core.leer_serie(CFG["carpeta"], CFG.get("nombre", "reel_auto_01"))

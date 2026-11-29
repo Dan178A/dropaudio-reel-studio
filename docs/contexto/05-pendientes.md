@@ -12,9 +12,16 @@
 
 ## Material que falta grabar
 
-- [ ] KZ Castor Pro y KZ Saga: menos de 35 s de tomas buenas cada uno; no les sale reel propio.
+- [ ] **Nueva sesión de grabación (usar `docs/checklist-grabacion.md`)**: prioritario «Reacciones reales» con la toma del cliente probando (cierra el bucle del gancho). KZ Castor Pro y KZ Saga siguen con menos de 35 s de tomas buenas.
 - [ ] Entregas en moto: pocas tomas; "Entregas" y "Así compras" quedan cortos.
 - [ ] Intercomunicador Y12 Pro: casi ninguna toma pasa el mínimo de calidad.
+
+## Probar del código nuevo (29 nov 2026)
+
+- [ ] Anotar las vistas del siguiente reel publicado en el bloque «Vistas» del Guion y confirmar que «Ya gustaron» sube al prompt.
+- [ ] Exportar un reel con el ritmo encendido (predeterminado) y ver que los jump cuts con zoom se ven bien; si molestan, `"ritmo": false` en `studio_config.json`.
+- [ ] Verificar que «Sugerir ganchos» propone el gancho de reel26-C primero en «Reacciones reales».
+- [ ] Probar «Editor fino (Studio)» con una escena real y, una vez, con Node sin conexión (el render tiene que seguir).
 
 ## Mejoras posibles
 

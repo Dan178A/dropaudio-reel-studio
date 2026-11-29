@@ -104,3 +104,45 @@ def test_motivo_escena_nombre_corto_ambiguo():
     c = {"escena": "precio", "paso": "cta", "datos": {"producto": "KZ Castor Pro", "precio": 13, "detalle": "x"}}
     m = studio_web.motivo_escena(c, cat)
     assert "«KZ Castor Pro (Harman)» o «KZ Castor Pro (Bass)»" in m and "nombre completo" in m and "precio" in m
+
+
+def test_copy_se_genera_y_se_guarda_en_el_guion(servidor, monkeypatch):
+    base, _ = servidor
+    monkeypatch.setitem(studio_web.CFG, "escritor", "(reglas, sin IA)")
+    assert pedir(base, "/api/guion", serie(BUENA))[0] == 200
+    codigo, d = pedir(base, "/api/copy", {"i": 0})
+    copy = d["guion"]["videos"][0]["copy"]
+    assert codigo == 200 and "Comenta ASESORÍA" in copy["caption"] and copy["comentario"]
+    d["guion"]["videos"][0]["ganchos"] = ["Otro gancho"]
+    _, d = pedir(base, "/api/guion", d["guion"])   # lo editado a mano sobrevive al guardado
+    assert d["guion"]["videos"][0]["copy"] == copy and d["guion"]["videos"][0]["ganchos"] == ["Otro gancho"]
+
+
+def test_exportar_mp4_corre_como_tarea_y_se_puede_ver(servidor, monkeypatch):
+    import time
+    base, tmp = servidor
+    listos = tmp / studio_web.core.CARPETA_LISTOS
+    listos.mkdir()
+    (listos / "reel_01.mp4").write_bytes(b"0123456789")
+    llamadas = []
+
+    def falso(carpeta, cfg, log, cuales=None, previa=False):
+        llamadas.append((cuales, previa))
+        return [{"archivo": str(listos / "reel_01.mp4"), "segundos": 7.0, "avisos": [],
+                 "medidas": None if previa else {"lufs": -14.0, "tp": -1.5}}]
+
+    monkeypatch.setattr(studio_web.core, "exportar_serie", falso)
+    monkeypatch.setitem(studio_web.ESTADO, "mp4", None)
+    for cuerpo in ({"i": 0, "previa": True}, {}):
+        assert pedir(base, "/api/exportar", cuerpo)[0] == 200
+        for _ in range(100):
+            if not pedir(base, "/api/estado")[1]["job"]["corriendo"]:
+                break
+            time.sleep(0.05)
+    assert llamadas == [({0}, True), (None, False)]
+    m = pedir(base, "/api/estado")[1]["mp4"]
+    assert m["previa"] is False and m["archivos"][0]["nombre"] == "reel_01.mp4" and m["archivos"][0]["medidas"]["lufs"] == -14.0
+    with urllib.request.urlopen(base + "/media?listo=reel_01.mp4") as r:
+        assert r.read() == b"0123456789"
+    with pytest.raises(urllib.error.HTTPError):   # nada fuera de «Reels listos»
+        urllib.request.urlopen(base + "/media?listo=../analisis.json")

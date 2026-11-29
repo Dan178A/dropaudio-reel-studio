@@ -40,7 +40,7 @@ def entorno(tmp_path, monkeypatch):
     llamadas = []
     pasos = []
 
-    def falso_render(tipo, datos, cache_dir, dur=None):
+    def falso_render(tipo, datos, cache_dir, dur=None, log=None):
         llamadas.append((tipo, dur))
         if tipo == "falla":
             raise RuntimeError("fallo simulado")
@@ -131,7 +131,7 @@ def test_fallida_reubica_narracion_y_no_referencia_su_mp4(entorno, tmp_path, mon
     carpeta, drafts, cfg, llamadas, pasos, escena_mp4 = entorno
     otro = _mp4(str(tmp_path / "fallida.mp4"), 3)
     base = escenas.render
-    monkeypatch.setattr(escenas, "render", lambda t, d, c, dur=None: otro if t == "tres_datos" else base(t, d, c, dur))
+    monkeypatch.setattr(escenas, "render", lambda t, d, c, dur=None, log=None: otro if t == "tres_datos" else base(t, d, c, dur, log=log))
     sel = _sel("falla", "precio")
     sel["narracion"] = [{"clip": 0, "texto": "uno", "en": 0.5}, {"clip": 1, "texto": "dos", "en": 0.5},
                         {"clip": 2, "texto": "tres", "en": 0.5}]
@@ -160,7 +160,7 @@ def test_primer_clip_escena_sin_gancho(entorno, monkeypatch):
 def test_mp4_mas_corto_que_lo_pedido_recorta_el_clip(entorno, tmp_path, monkeypatch):
     carpeta, drafts, cfg, *_ = entorno
     corto = _mp4(str(tmp_path / "corto.mp4"), 2)
-    monkeypatch.setattr(escenas, "render", lambda t, d, c, dur=None: corto)
+    monkeypatch.setattr(escenas, "render", lambda t, d, c, dur=None, log=None: corto)
     logs = []
     t = rs.armar_sel(str(carpeta), _sel("precio"), "t_corto", cfg, lambda k, x: logs.append((k, x)))
     real = rs.duracion(corto)
@@ -171,7 +171,7 @@ def test_mp4_mas_corto_que_lo_pedido_recorta_el_clip(entorno, tmp_path, monkeypa
 def test_valueerror_de_pycapcut_omite_la_escena(entorno, tmp_path, monkeypatch):
     carpeta, drafts, cfg, *_ = entorno
     corto = _mp4(str(tmp_path / "corto.mp4"), 2)
-    monkeypatch.setattr(escenas, "render", lambda t, d, c, dur=None: corto)
+    monkeypatch.setattr(escenas, "render", lambda t, d, c, dur=None, log=None: corto)
     monkeypatch.setattr(rs, "duracion", lambda p: 99.0)  # la medición falla «a favor»: pycapcut sí lo detecta
     logs = []
     t = rs.armar_sel(str(carpeta), _sel("precio"), "t_valueerror", cfg, lambda k, x: logs.append((k, x)))

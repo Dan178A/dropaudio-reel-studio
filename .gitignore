@@ -45,3 +45,6 @@ escenas/*/productos/
 
 # Caché de fuentes descargadas en tiempo de ejecución (solo la raíz)
 /fonts/
+
+# Grafo de conocimiento (graphify)
+graphify-out/
