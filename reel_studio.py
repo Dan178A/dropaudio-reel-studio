@@ -17,7 +17,7 @@ import rutas
 import escenas
 import ganchos
 import resultados
-import json, os, sys, queue, re, subprocess, threading, time, urllib.request, urllib.error, base64, tempfile
+import json, os, sys, queue, re, subprocess, threading, time, urllib.request, urllib.error, base64, tempfile, io
 
 OLLAMA = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
 # AQUI: carpeta de la app (junto al .exe, que Velopack reemplaza en cada update). Los datos del usuario van en rutas.datos().
@@ -52,6 +52,8 @@ Reglas:
   Si hay una toma de persona hablando a cámara, úsala para el gancho.
 - NUNCA cortes una frase: si un clip tiene habla, 'desde' y 'hasta' deben caer fuera de las frases
   (usa los tiempos de 'habla'). Incluye completas las frases útiles.
+- Nunca empieces un clip con un saludo, una presentación ni una muletilla («Hola», «buenas», «aquí el chico de
+  DropAudio», «bueno», «entonces»): el clip empieza donde empieza la frase útil.
 - Clips de 2 a 8 s (hasta 12 s solo si alguien habla). Fotos: 'desde' 0 y 'hasta' 3 a 5. No repitas el mismo tramo.
 - El orden debe tener sentido: la caja cerrada va antes que la caja abierta, conectar antes que escuchar, etc.
 - El producto tiene que verse de cerca al menos 10 s en total. Ningún plano quieto más de 5 s.
@@ -259,11 +261,63 @@ def completar_voz(sel, formato, producto, precio=None, info=None):
 
 
 # ---------------------------------------------------------------- Ollama
+class ErrorOllama(urllib.error.HTTPError):
+    """El fallo de Ollama con su motivo real (el «error» del JSON de respuesta) y no solo «HTTP Error 400».
+    Sigue siendo un HTTPError: el que ya lo atrapaba por el código sigue atrapándolo."""
+    detalle = ""
+
+    def __str__(self):
+        return f"HTTP Error {self.code}: {self.reason}" + (f" · {self.detalle}" if self.detalle else "")
+
+
+def detalle_http(e):
+    """El texto de «error» que manda Ollama en el cuerpo de una respuesta fallida (o el cuerpo tal cual)."""
+    try:
+        raw = e.read().decode(errors="ignore")
+    except Exception:
+        raw = ""
+    try:
+        return str(json.loads(raw).get("error") or "").strip() or raw.strip()
+    except ValueError:
+        return raw.strip()
+
+
+def motivo_ollama(e, modelo=None):
+    """De un fallo al hablar con Ollama a una frase que dice qué pasó y cómo se arregla."""
+    m = f" «{modelo}»" if modelo else ""
+    if isinstance(e, urllib.error.HTTPError):
+        d = (getattr(e, "detalle", "") or detalle_http(e)).strip()
+        b = d.lower()
+        if "no longer supported" in b:
+            return (f"el modelo{m} quedó en un formato viejo tras actualizar Ollama y ya no responde. "
+                    f"Descárgalo de nuevo en Configuración → Modelos (o ejecuta `ollama pull {modelo}`)")
+        if "not found" in b or "does not exist" in b:
+            return f"el modelo{m} no está descargado en Ollama (descárgalo en Configuración → Modelos)"
+        if "decision model" in b:
+            return f"el modelo{m} no es un modelo de decisiones (sirve uno tipo «nimble»)"
+        return f"Ollama respondió {e.code}: {d[:240] or e.reason}"
+    if isinstance(e, urllib.error.URLError):
+        r = getattr(e, "reason", e)
+        return (f"Ollama no respondió a tiempo ({getattr(e, 'reason', '')})" if isinstance(r, TimeoutError)
+                else f"no se pudo conectar con Ollama en {OLLAMA} (¿está abierto?)")
+    return str(e) or repr(e)
+
+
 def ollama(path, body=None, timeout=600):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(OLLAMA + path, data, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:  # el código solo decía «HTTP Error 400»; el motivo iba en el cuerpo
+        raw = e.read()
+        try:
+            det = str(json.loads(raw).get("error") or "").strip() or raw.decode(errors="ignore").strip()
+        except ValueError:
+            det = raw.decode(errors="ignore").strip()
+        err = ErrorOllama(e.url, e.code, e.reason, e.headers, io.BytesIO(raw))
+        err.detalle = det
+        raise err from e
 
 
 def modelos():
@@ -281,8 +335,14 @@ def modelos():
 def describir(img, modelo, pista=""):
     with open(img, "rb") as f:
         b64 = base64.b64encode(f.read()).decode()
-    p = ("Describe en 2 frases, en español, qué se ve en esta imagen de una tienda de audífonos que entrega en moto: "
-         "objetos, acciones, personas, y si está borrosa, oscura o movida." + (f" Dato del dueño: {pista}." if pista else ""))
+    # Sin contexto de tienda ni de moto: lo sugestionaba («repartidor en moto entregando» para Daniel hablando a
+    # cámara) y la pregunta por la borrosidad hacía que casi toda toma buena se describiera «un poco borrosa u
+    # oscura», con lo que el modelo de decisiones la descartaba. La calidad de la imagen se mide (calidad_fotograma).
+    p = ("Describe en 2 frases, en español, qué se ve en este fotograma de un video grabado con un teléfono. "
+         "Di quién aparece y qué está haciendo (por ejemplo: mira y habla a la cámara; se pone audífonos o se los "
+         "enseña a alguien; muestra un audífono, su caja o un cable de cerca; abre una caja; entrega o recibe un "
+         "pedido; va sobre una moto). Di qué se ve de cerca y qué de lejos. No inventes marcas ni nombres de negocios."
+         + (f" Dato del dueño: {pista}." if pista else ""))
     return ollama("/api/generate", {"model": modelo, "prompt": p, "images": [b64], "stream": False})["response"].strip()
 
 
@@ -423,19 +483,158 @@ def foto_compatible(path):
 
 
 _whisper = {}
-def transcribir(path, tam):
-    if tam == "(ninguno)":
-        return []
+_SIN_CUDA = []
+
+
+def _audio(path, ini=None, dur=None):
+    """El audio de un archivo (o de un tramo que empieza en `ini` y dura `dur`) como números: mono, 16 kHz."""
     import numpy as np
-    raw = run(["ffmpeg", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]).stdout
-    if len(raw) < 16000:
-        return []
-    if tam not in _whisper:
-        from faster_whisper import WhisperModel
-        _whisper[tam] = WhisperModel(tam, device="cpu", compute_type="int8")
-    x = np.frombuffer(raw, np.int16).astype(np.float32) / 32768
-    segs, _ = _whisper[tam].transcribe(x, language="es", vad_filter=True)
-    return [{"ini": round(s.start, 2), "fin": round(s.end, 2), "texto": s.text.strip()} for s in segs]
+    cmd = ["ffmpeg", "-v", "error"]
+    if ini is not None:
+        cmd += ["-ss", f"{max(0.0, ini):.3f}", "-t", f"{dur:.3f}"]
+    raw = run(cmd + ["-i", path, "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]).stdout
+    return np.frombuffer(raw, np.int16).astype(np.float32) / 32768
+
+
+def _pasar_whisper(x, tam, pista, vad):
+    """Whisper con tiempos por palabra -> lista de segmentos. En la tarjeta gráfica si la hay (varias veces más
+    rápido, y así el modelo «medium» no cuesta nada); si no hay o falla, en el procesador."""
+    for clave, kwargs in ((("cuda", tam), dict(device="cuda", compute_type="float16")),
+                          (("cpu", tam), dict(device="cpu", compute_type="int8"))):
+        if clave[0] == "cuda" and _SIN_CUDA:
+            continue
+        try:
+            if clave not in _whisper:
+                from faster_whisper import WhisperModel
+                _whisper[clave] = WhisperModel(tam, **kwargs)
+            segs, _ = _whisper[clave].transcribe(x, language="es", word_timestamps=True, vad_filter=vad,
+                                                 initial_prompt=pista or None)
+            return list(segs)  # se recorre aquí dentro: sin memoria en la tarjeta, el fallo aparece al leer
+        except Exception:
+            _whisper.pop(clave, None)
+            if clave[0] == "cuda":
+                _SIN_CUDA.append(True)  # no hay CUDA o se quedó sin memoria: en esta sesión ya no se intenta
+    raise RuntimeError("Whisper no pudo transcribir el audio")
+
+
+def _palabras_de(segs, base=0.0):
+    """Cada palabra con su tiempo (a partir de `base`)."""
+    palabras = []
+    for s in segs:
+        for k, w in enumerate(s.words or []):
+            t = w.word
+            if not t.strip():
+                continue
+            # un trozo sin espacio delante es la continuación de la palabra anterior («cas» + «tor»); la
+            # puntuación se pega a la palabra que cierra
+            if k == 0 or (t.startswith(" ") and re.search(r"\w", t.strip())):
+                palabras.append({"ini": round(base + w.start, 2), "fin": round(base + w.end, 2), "texto": t.strip()})
+            else:
+                palabras[-1]["fin"] = round(base + w.end, 2)
+                palabras[-1]["texto"] += t if re.search(r"\w", t.strip()) else t.strip()
+    return palabras
+
+
+def transcribir(path, tam, pista=""):
+    """-> {"habla": frases con sus tiempos, "palabras": cada palabra con los suyos}.
+    Se piden los tiempos por palabra y las frases se arman cortando donde el hablante cierra (punto, signos de
+    interrogación o exclamación, o una pausa real): Whisper agrupa varias frases en un segmento largo y un clip
+    pedido en segundos justos caía en mitad de ese segmento, es decir, en mitad de una frase."""
+    if tam == "(ninguno)":
+        return {"habla": [], "palabras": []}
+    x = _audio(path)
+    if len(x) < 16000:
+        return {"habla": [], "palabras": []}
+    palabras = _palabras_de(_pasar_whisper(x, tam, pista, vad=True))
+    return {"habla": [f for f in frases_de_palabras(palabras) if not _ALUCINACION.search(f["texto"])], "palabras": palabras}
+
+
+def actualizar_habla(datos, cfg, carpeta, archivos, log, salida):
+    """Cambió el modelo de Whisper en la configuración (o el análisis es anterior a los tiempos por palabra): lo ya
+    analizado se vuelve a transcribir, solo el habla, sin repetir la visión ni las decisiones. Los subtítulos y los
+    cortes de los clips salen de esa transcripción."""
+    viejos = [n for n in archivos if n in datos and not datos[n].get("foto")
+              and (datos[n].get("modelos") or {}).get("whisper") != cfg["whisper"]]
+    for k, nombre in enumerate(viejos):
+        log("estado", f"Cambió el modelo de transcripción («{cfg['whisper']}»): se vuelve a transcribir {nombre} "
+                      f"({k + 1}/{len(viejos)})")
+        try:
+            t = transcribir(os.path.join(carpeta, nombre), cfg["whisper"], pista_whisper(cfg.get("catalogo")))
+            datos[nombre].update(habla=t["habla"], palabras=t["palabras"])
+            datos[nombre].setdefault("modelos", {})["whisper"] = cfg["whisper"]
+            tmpjson = salida + ".tmp"
+            json.dump(datos, open(tmpjson, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+            os.replace(tmpjson, salida)
+        except Exception as e:
+            log("error", f"{nombre}: no se pudo volver a transcribir ({e})")
+        log("progreso", (k + 1, len(viejos)))
+
+
+# Frases que Whisper inventa sobre un silencio o una música; si se quedan, acaban en los subtítulos
+_ALUCINACION = re.compile(r"amara\.org|subt[ií]tulos (por|realizados|hechos|realizadas) (por )?(la comunidad)|"
+                           r"^[\s¡!.,]*(suscr[ií]bete|gracias por ver)[\s¡!.,]*$|suscr[ií]banse", re.I)
+
+
+_FIN_FRASE = re.compile(r"[.!?…]+[\"'»)]*$")
+
+# Lo que Whisper oye mal en este negocio y lo que la persona dijo en realidad. Se corrige en los subtítulos y en
+# lo que lee el modelo que escribe el guion (en el lote del 4/12/2026 «Castor» salía «casetas» o «casetes»).
+CORRECCIONES = {"casetas": "Castor", "casetes": "Castor", "casete": "Castor", "casetas pro bass": "Castor Pro Bass",
+                "casete pro bass": "Castor Pro Bass", "probuzz": "Pro Bass", "pro buzz": "Pro Bass",
+                "audífones": "audífonos", "audífona": "audífono", "audiofono": "audífono", "audiofonos": "audífonos",
+                "proharm": "Pro Harman", "hightech de audio": "jack de audio",
+                "chiquitrop audio": "DropAudio", "chiquetrop audio": "DropAudio", "chicotrop audio": "DropAudio",
+                "chiquitrop": "DropAudio", "chiquetrop": "DropAudio", "drop audio": "DropAudio"}
+_CORREGIR = re.compile(r"\b(" + "|".join(re.escape(k) for k in sorted(CORRECCIONES, key=len, reverse=True)) + r")\b", re.I)
+
+
+def corregir(texto):
+    texto = _CORREGIR.sub(lambda m: CORRECCIONES[m.group(0).lower()], texto or "")
+    # Una grosería suelta no se escribe en el subtítulo (el audio se oye igual): en un reel de la tienda sobra
+    texto = _GROSERIA.sub(" ", texto)
+    return re.sub(r"\s+([,.!?;])", r"\1", " ".join(texto.split())).strip()
+
+
+_GROSERIA = re.compile(r"\b(?:coño|coñazo|verga|puñeta|puneta|puta|mierda|joder|maric[óo]n\w*)\b[,.!?;]*", re.I)
+
+
+def frases_de_palabras(palabras, pausa=0.35, pausa_coma=0.22, minimo=0.3):
+    """Palabras -> frases. Se corta donde el hablante cierra: punto o signos, una pausa de `pausa` segundos, o una
+    coma seguida de `pausa_coma`. Las frases de menos de `minimo` s se pegan a la anterior si no hay pausa."""
+    frases, act = [], []
+    for i, p in enumerate(palabras):
+        act.append(p)
+        if i < len(palabras) - 1:
+            hueco = palabras[i + 1]["ini"] - p["fin"]
+            ultima = palabras[i + 1]
+            cerrar = (_FIN_FRASE.search(p["texto"]) or hueco >= pausa
+                      or (p["texto"].endswith((",", ";", ":")) and hueco >= pausa_coma))
+        else:
+            cerrar = True
+        if cerrar:
+            frases.append({"ini": act[0]["ini"], "fin": act[-1]["fin"], "texto": corregir(" ".join(x["texto"] for x in act))})
+            act = []
+    out = []
+    for f in frases:
+        if out and f["fin"] - f["ini"] < minimo and f["ini"] - out[-1]["fin"] < pausa:
+            out[-1] = {"ini": out[-1]["ini"], "fin": f["fin"], "texto": out[-1]["texto"] + " " + f["texto"]}
+        else:
+            out.append(f)
+    return out
+
+
+def pista_whisper(catalogo):
+    """Lo que Whisper suele escribir mal (la tienda y los modelos del catálogo) se le da antes de transcribir.
+    Corto: un aviso largo hace que Whisper repita texto."""
+    nombres = []
+    for p in catalogo or []:
+        n = nombre_corto(p.get("nombre", "")).strip()
+        n = re.sub(r"^KZ\s+", "", n, flags=re.I).strip()
+        if n and n.lower() not in [x.lower() for x in nombres]:
+            nombres.append(n)
+    if not nombres:
+        return ""
+    return "Audífonos KZ de DropAudio CCS en Venezuela: " + ", ".join(nombres[:16]) + "."
 
 
 # ---------------------------------------------------------------- 1. analizar
@@ -444,6 +643,45 @@ def huella(img):
     from PIL import Image
     with Image.open(img) as im:
         return list(im.convert("L").resize((24, 24)).getdata())
+
+
+def calidad_fotograma(img):
+    """Luz y nitidez MEDIDAS en el fotograma, no la opinión de un modelo sobre una descripción: la descripción
+    decía «un poco borrosa y oscura» en tomas nítidas a pleno sol y el veredicto heredaba esa frase."""
+    import numpy as np
+    from PIL import Image
+    with Image.open(img) as im:
+        g = np.asarray(im.convert("L"), dtype=np.float32)
+    if g.size < 16:
+        return {"luz": 128.0, "oscura": 0.0, "quemada": 0.0, "nitidez": 0.0}
+    k = g[1:-1, 1:-1] * 4 - g[:-2, 1:-1] - g[2:, 1:-1] - g[1:-1, :-2] - g[1:-1, 2:]
+    return {"luz": round(float(g.mean()), 1), "oscura": round(float((g < 24).mean()), 3),
+            "quemada": round(float((g > 240).mean()), 3), "nitidez": round(float(k.var()), 1)}
+
+
+def tipo_de_apoyo(descripcion, tipo):
+    """Si el modelo de decisiones no supo clasificar («otro»), decide lo que nombra la descripción. Sin contexto,
+    las tomas de la moto y del trayecto (el corazón de las entregas) salían como «otro» y el formato de reacciones
+    se quedaba sin material. Solo ese caso: lo demás lo decide el modelo."""
+    return "entrega_moto" if tipo == "otro" and _EN_MOTO.search(descripcion or "") else tipo
+
+
+_EN_MOTO = re.compile(r"\bmotos?\b|motocicletas?|casco de moto|manubrio|retrovisor|ba[úu]l|repartidor|entrega\w*|"
+                      r"paquetes?|pedido", re.I)
+
+
+def usable_medida(veredicto, medida, referencia):
+    """El «usable» del modelo, corregido con lo que se mide. `referencia` = la nitidez del 10 % de las tomas más
+    nítidas del MISMO archivo (cada cámara da una escala distinta). Quemada o muy oscura se queda descartada;
+    si el modelo la descartó pero el fotograma está bien expuesto y no es de las borrosas del archivo, se salva
+    (la descripción dijo «borrosa» y no lo era)."""
+    if medida["luz"] > 240 or medida["quemada"] > 0.4:
+        return min(veredicto, 0.1)
+    if medida["luz"] < 30 or medida["oscura"] > 0.6:
+        return min(veredicto, 0.25)
+    if veredicto < 0.5 and referencia and medida["nitidez"] >= 0.05 * referencia:
+        return 0.6
+    return veredicto
 
 
 def parecidos(a, b, umbral):
@@ -511,6 +749,31 @@ def aplicar_etiquetas(datos, etiq, catalogo=None):
     return out
 
 
+def comprobar_modelos(cfg):
+    """Antes de gastar minutos en el lote: una llamada mínima a la visión y al modelo que decide. Si una no
+    responde, se explica aquí qué pasó y cómo se arregla, en vez de fallar archivo por archivo (un lote de
+    26 archivos tarda 7 minutos en fallar). Lanza RuntimeError con el motivo; lo ya analizado se conserva."""
+    import shutil
+    try:
+        ollama("/v1/systemone", {"model": cfg["jev"], "state": {"toma": "una persona habla a cámara", "se_dice": "(nada)"},
+                                 "questions": {"usable": {"type": "noul", "instructions": "¿La toma sirve?"}}}, timeout=120)
+    except Exception as e:
+        raise RuntimeError(f"El modelo que decide si una toma sirve ({cfg['jev']}) no responde: "
+                           f"{motivo_ollama(e, cfg['jev'])}.") from e
+    tmp = tempfile.mkdtemp(prefix="reel_studio_")
+    try:
+        from PIL import Image
+        img = os.path.join(tmp, "sonda.jpg")
+        Image.new("RGB", (64, 64), (128, 128, 128)).save(img, quality=70)
+        try:
+            describir(img, cfg["vision"])
+        except Exception as e:
+            raise RuntimeError(f"El modelo de visión ({cfg['vision']}) no responde: "
+                               f"{motivo_ollama(e, cfg['vision'])}.") from e
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def analizar(carpeta, cfg, log, rehacer=False):
     """Analiza en paralelo: varios archivos a la vez, Whisper en su propio turno y un solo ffmpeg por video.
     Con «saltar_repetidos», un fotograma casi igual al anterior reutiliza la descripción en vez de llamar a la visión."""
@@ -529,19 +792,19 @@ def analizar(carpeta, cfg, log, rehacer=False):
     guardar_lock, whisper_lock = threading.Lock(), threading.Lock()
     hechos, ahorradas = [0], [0]
     log("progreso", (0, len(pendientes)))
+    if not rehacer:  # con otro modelo de transcripción, lo ya analizado no se queda con el habla vieja
+        actualizar_habla(datos, cfg, carpeta, archivos, log, salida)
     if not pendientes:
         return datos
+    comprobar_modelos(cfg)  # si un modelo no responde, mejor saberlo aquí que archivo por archivo
     log("estado", f"Analizando {len(pendientes)} archivos nuevos, {n} a la vez"
                   + (f" ({len(archivos) - len(pendientes)} ya estaban)" if len(pendientes) < len(archivos) else ""))
     llamadas = ThreadPoolExecutor(n)  # tope de llamadas simultáneas a Ollama (visión + Jev)
     etiq, catalogo = leer_etiquetas(carpeta), cfg.get("catalogo", [])
 
-    def ventana(img, desc_previa, dicho, decision_previa, pista="", tipo_fijo=None):
-        desc = desc_previa if desc_previa is not None else describir(img, cfg["vision"], pista)
-        dec = decision_previa if decision_previa is not None else decidir(desc, dicho, cfg["jev"])
-        if tipo_fijo:
-            dec = dict(dec, tipo=tipo_fijo)
-        return desc, dec
+    def juzgar(desc, dicho, tipo_fijo):
+        dec = decidir(desc, dicho, cfg["jev"])
+        return dict(dec, tipo=tipo_fijo) if tipo_fijo else dec
 
     def uno(nombre):
         path = os.path.join(carpeta, nombre)
@@ -550,12 +813,13 @@ def analizar(carpeta, cfg, log, rehacer=False):
         tmp = tempfile.mkdtemp(prefix="reel_studio_")
         try:
             if nombre.lower().endswith(FOTO_EXT):
-                foto, dur, habla, ventanas = True, 4.0, [], [(0.0, 4.0)]
+                foto, dur, habla, palabras, ventanas = True, 4.0, [], [], [(0.0, 4.0)]
                 imgs = [foto_compatible(path)]
             else:
                 foto, dur = False, duracion(path)
                 with whisper_lock:  # un solo Whisper a la vez (CPU); mientras, los demás siguen con la visión
-                    habla = transcribir(path, cfg["whisper"])
+                    transcrito = transcribir(path, cfg["whisper"], pista_whisper(cfg.get("catalogo")))
+                habla, palabras = transcrito["habla"], transcrito["palabras"]
                 ventanas = [(round(t, 2), round(min(cfg["paso"], dur - t), 2))
                             for t in frange(0, dur, cfg["paso"]) if dur - t >= 1.0]
                 imgs = [fotograma(path, ini + d / 2, os.path.join(tmp, f"f_{k:04d}.jpg")) for k, (ini, d) in enumerate(ventanas)]
@@ -572,23 +836,34 @@ def analizar(carpeta, cfg, log, rehacer=False):
             def pista_v(ini, d):  # nota general + marcas del dueño que caen en esta ventana
                 ms = [m["texto"] for m in e.get("marcas", []) if ini - 1 <= m["t"] <= ini + d + 1]
                 return "; ".join([x for x in [pista] + ms if x])
-            futuros = {k: llamadas.submit(ventana, img, None, dicho, None, pista_v(ini, d), tipo_fijo)
-                       for k, (ini, d, img, dicho, rep) in enumerate(plan) if rep is None}
-            res = {k: f.result() for k, f in futuros.items()}
+            # Dos fases por archivo: la visión de todas las tomas nuevas y LUEGO las decisiones de todas. Si se
+            # alterna visión y decisiones toma a toma, Ollama descarga y recarga un modelo u otro en cada cambio
+            # (~5 s cada vez con gemma3:4b y nimble en una GPU de 8 GB) y el lote tarda horas en vez de minutos.
+            futuros = {k: llamadas.submit(describir, img, cfg["vision"], pista_v(ini, d))
+                      for k, (ini, d, img, dicho, rep) in enumerate(plan) if rep is None}
+            descs = {k: f.result() for k, f in futuros.items()}
             for k, (ini, d, img, dicho, rep) in enumerate(plan):
-                if rep is not None:
-                    desc, dec = res[rep]
-                    mismo_dicho = dicho == plan[rep][3]
-                    res[k] = (desc, dec) if mismo_dicho else llamadas.submit(ventana, img, desc, dicho, None, pista_v(ini, d), tipo_fijo).result()
+                if rep is not None:  # la repetida copia la descripción de la toma con la que coincide
+                    descs[k] = descs[rep]
                     with guardar_lock:
                         ahorradas[0] += 1
+            # la repetida con el mismo habla copia también la decisión; solo se pregunta de nuevo si se dijo otra cosa
+            futuros = {k: llamadas.submit(juzgar, descs[k], dicho, tipo_fijo)
+                       for k, (ini, d, img, dicho, rep) in enumerate(plan) if rep is None or dicho != plan[rep][3]}
+            decisiones = {k: f.result() for k, f in futuros.items()}
+            res = {k: (descs[k], decisiones.get(k) or decisiones[rep]) for k, (ini, d, img, dicho, rep) in enumerate(plan)}
+            medidas = [calidad_fotograma(img) for ini, d, img, dicho, rep in plan]
+            nitidas = sorted(m["nitidez"] for m in medidas)
+            referencia = nitidas[int(len(nitidas) * 0.9)] if nitidas else 0  # el 10 % más nítido del archivo
             tomas = []
             for k, (ini, d, img, dicho, rep) in enumerate(plan):
                 desc, dec = res[k]
+                dec = dict(dec, usable=round(usable_medida(dec["usable"], medidas[k], referencia), 3),
+                           tipo=tipo_de_apoyo(desc, dec["tipo"]))
                 tomas.append({"inicio": ini, "dur": d, "descripcion": desc, **dec,
                               **({"repetida": True} if rep is not None else {})})
-            return {"archivo": nombre, "foto": foto, "dur": round(dur, 2), "habla": habla, "tomas": tomas,
-                    "modelos": {k: cfg[k] for k in ("vision", "jev", "whisper")}}
+            return {"archivo": nombre, "foto": foto, "dur": round(dur, 2), "habla": habla, "palabras": palabras,
+                    "tomas": tomas, "modelos": {k: cfg[k] for k in ("vision", "jev", "whisper")}}
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -609,7 +884,10 @@ def analizar(carpeta, cfg, log, rehacer=False):
                     log("error", f"{nombre}: {e}")
                 hechos[0] += 1
                 log("progreso", (hechos[0], len(pendientes)))
-                log("estado", f"Listo {nombre} ({hechos[0]}/{len(pendientes)})")
+                if nombre in datos:
+                    log("estado", f"Listo {nombre} ({hechos[0]}/{len(pendientes)})")
+                else:  # un archivo que falló no se anuncia como «Listo»: el total final no cuadra con lo visto
+                    log("estado", f"No se pudo analizar {nombre} ({hechos[0]}/{len(pendientes)}); el motivo quedó en el Registro")
     finally:
         llamadas.shutdown(wait=False)
     if ahorradas[0]:
@@ -668,7 +946,49 @@ def sin_cortar_frases(d, desde, hasta, maximo=12.0):
                 b2 = h["ini"]
         # si una sola «frase» de Whisper ocupa todo el tramo (monólogo largo), se respeta el tramo pedido
         a, b = (a2, b2) if b2 - a2 >= 1.5 else (desde, hasta)
-    return max(0.0, a), min(d["dur"] - 0.05, b)
+    a, b = max(0.0, a), min(d["dur"] - 0.05, b)
+    return sin_saludo(d, a, b), b
+
+
+_SALUDOS = {"hola", "holi", "holis", "buenas", "muy", "tardes", "noches", "buen", "dia", "día", "que", "qué", "tal",
+            "como", "cómo", "estan", "están", "estas", "estás", "esta", "está", "ustedes", "a", "todos", "todas", "un",
+            "gusto", "de", "nuevo", "verlo", "verlos", "saludos", "bendiciones", "les", "va"}
+_SALUDO_SEGURO = {"hola", "holi", "holis", "buenas", "saludos"}  # solas ya son un saludo
+_MULETILLAS = {"bueno", "entonces", "oye", "pues", "mmm", "eh", "este"}
+_PRESENTA = re.compile(r"^(?:aquí|aqui|este es|esta es|soy|un gusto)\s+(?:\w+\s+){0,3}"
+                       r"(?:drop ?audio|chiqu\w*|chicot\w*)(?: audio)?", re.I)
+
+
+def _longitud_saludo(palabras):
+    """Cuántas palabras ocupa al principio del clip un saludo, una presentación o una muletilla (0 si no hay)."""
+    ws = [re.sub(r"[^\wáéíóúñü]", "", p["texto"].lower()) for p in palabras[:12]]
+    if not ws or not ws[0]:
+        return 0
+    if ws[0] in _MULETILLAS and len(ws) > 1:
+        return 1
+    n = 0
+    while n < len(ws) and ws[n] in _SALUDOS:
+        n += 1
+    if ws[0] in _SALUDO_SEGURO or n >= 2:
+        return n
+    m = _PRESENTA.match(" ".join(p["texto"] for p in palabras[:12]))
+    return len(m.group(0).split()) if m else 0
+
+
+def sin_saludo(d, a, b):
+    """Quita del principio del clip el saludo, la presentación y la muletilla («Hola, muy buenas. ¿Cómo están?»,
+    «aquí el chico de DropAudio», «Bueno, …»). Se recortan del clip y no solo del subtítulo: la regla del dueño es
+    que el reel empiece hablando, sin saludar, y que no se oigan muletillas. Necesita los tiempos por palabra."""
+    palabras = [p for p in d.get("palabras") or [] if p["ini"] >= a - 0.06 and p["fin"] <= b + 0.06]
+    k = 0
+    while k < len(palabras) and len(palabras) - k > 3:
+        n = _longitud_saludo(palabras[k:])
+        if not n or palabras[k + n - 1]["fin"] - a > 4.0:  # no hay saludo, o ya lleva más de 4 s
+            break
+        k += n
+    if k < len(palabras) and b - palabras[k]["ini"] >= 1.5:
+        return palabras[k]["ini"]
+    return a
 
 
 def habla_del_clip(d, desde, segundos):
@@ -677,7 +997,7 @@ def habla_del_clip(d, desde, segundos):
     for h in (d or {}).get("habla", []):
         a, b = max(h["ini"], desde), min(h["fin"], hasta)
         if b - a > 0.2 and h.get("texto", "").strip():
-            out.append({"ini": round(a - desde, 2), "fin": round(b - desde, 2), "texto": h["texto"].strip(),
+            out.append({"ini": round(a - desde, 2), "fin": round(b - desde, 2), "texto": corregir(h["texto"]),
                         "completa": h["ini"] >= desde - 0.05 and h["fin"] <= hasta + 0.05})
     return out
 
@@ -775,11 +1095,17 @@ def validar_escena_clip(c, catalogo):
     return {"escena": tipo, "datos": limpio, "segundos": escenas.duracion(tipo, limpio), "paso": paso}
 
 
+def sin_comillas(texto):
+    """El gancho sin comillas ni comillas angulares: el modelo a veces devuelve «¿Pregunta?»…» y en la tarjeta
+    del gancho (la portada) se lee como un error de tipeo. Un espacio de sobra y el cierre colgando también fuera."""
+    return re.sub(r"\s+([.,;:!?…])", r"\1", " ".join(re.sub(r"[«»\"“”„]", "", texto or "").split())).strip(" ,;:")
+
+
 def validar(sel, datos, permitidos=None, catalogo=None, escenas_ok=True):
-    """Deja solo clips válidos. Los de video se ajustan para no cortar frases; las escenas se validan contra el
-    catálogo de plantillas y de precios (`catalogo` = cfg["catalogo"]); con escenas_ok=False se descartan.
-    La narración sigue a su clip aunque se descarten clips antes que él."""
-    clips, mapa = [], {}
+    """Deja solo clips válidos. Los de video se ajustan para no cortar frases y no repiten un tramo ya puesto antes
+    en el reel; las escenas se validan contra el catálogo de plantillas y de precios (`catalogo` = cfg["catalogo"]);
+    con escenas_ok=False se descartan. La narración sigue a su clip aunque se descarten clips antes que él."""
+    clips, mapa, puestos = [], {}, {}
     for i_orig, c in enumerate(sel.get("clips", [])):
         if not isinstance(c, dict):
             continue
@@ -798,8 +1124,16 @@ def validar(sel, datos, permitidos=None, catalogo=None, escenas_ok=True):
             desde, hasta = 0.0, min(5.0, max(3.0, float(c.get("hasta", 4)) - float(c.get("desde", 0))))
         else:
             desde, hasta = sin_cortar_frases(d, float(c.get("desde", 0)), float(c.get("hasta", d["dur"])))
+            for a0, b0 in puestos.get(c["archivo"], ()):  # pisa un tramo ya puesto: empieza donde terminó el anterior
+                if hasta > a0 and desde < b0:
+                    desde = b0
+                    for h in d["habla"]:  # y no en mitad de la frase que estaba sonando
+                        if h["ini"] < desde < h["fin"] - 0.05:
+                            desde = min(h["fin"], hasta)
         if hasta - desde < 1.0:
             continue
+        if not d["foto"]:
+            puestos.setdefault(c["archivo"], []).append((desde, hasta))
         mapa[i_orig] = len(clips)
         clips.append({"archivo": d["archivo"], "foto": d["foto"], "desde": round(desde, 2),
                       "segundos": round(hasta - desde, 2), "paso": str(c.get("paso", "")), "motivo": c.get("motivo", ""),
@@ -818,7 +1152,9 @@ def validar(sel, datos, permitidos=None, catalogo=None, escenas_ok=True):
     f = FORMATOS.get(sel.get("formato"), FORMATOS["asi_compras"])
     if not sel.get("gancho"):
         sel["gancho"] = f["gancho_ej"]
+    sel["gancho"] = sin_comillas(sel["gancho"]) or f["gancho_ej"]
     sel.setdefault("promesa", f["promesa"])
+    sel["promesa"] = sin_comillas(sel["promesa"]) or f["promesa"]
     return marcar_habla_sel(sel)  # la regla de la voz real (audio y sin voz en off encima) en UN punto, todas las vías
 
 
@@ -965,6 +1301,10 @@ def _escenas_de_relleno(plan, catalogo, real):
 
 
 MIN_MATERIAL = 35  # segundos de tomas buenas para que valga la pena un reel
+PARTE_TIPO = 0.35  # un tipo de toma cuenta en un archivo si pesa al menos este tanto como el tipo principal
+# Al repartir el material (cada archivo va a un solo reel) estos formatos escogen primero. «Reacciones reales» es
+# el que más vistas ha dado (reel26) y el dueño graba pensando en él; el orden de la interfaz no cambia.
+PRIORIDAD_PLAN = ["reacciones"]
 
 
 def planear_serie(datos, minimo, formatos, max_por=2, escenas=False, objetivo=35):
@@ -983,10 +1323,17 @@ def planear_serie(datos, minimo, formatos, max_por=2, escenas=False, objetivo=35
         for t in buenas:
             peso[t["tipo"]] = peso.get(t["tipo"], 0) + t["usable"] * (0.5 + t["interes"]) * t["dur"]
         tipo = max(peso, key=peso.get)
-        info.append({"archivo": d["archivo"], "tipo": tipo, "peso": peso[tipo], "producto": d.get("producto"),
+        # Tipos fuertes del archivo: los que pesan al menos PARTE_TIPO de lo que pesa el principal. Un archivo largo
+        # de entregas tiene tomas de todo, y contar solo el tipo dominante dejaba fuera, p. ej., sus tomas del
+        # cliente probando el producto.
+        fuertes = sorted((t for t, p in peso.items() if p >= PARTE_TIPO * peso[tipo]), key=peso.get, reverse=True)
+        info.append({"archivo": d["archivo"], "tipo": tipo, "tipos": fuertes, "peso": peso[tipo], "producto": d.get("producto"),
                      "seg": sum(t["dur"] for t in buenas)})
     info.sort(key=lambda x: x["peso"], reverse=True)
     usados, usados_edu, planes, avisos, cuenta = set(), set(), [], [], {}
+
+    def sirve(x, tipos):  # el archivo vale para esos tipos de toma si alguno de sus tipos fuertes lo es
+        return any(t in tipos for t in x["tipos"])
 
     def armar_plan(fk, f, nucleo, apoyo, producto):
         elegidos, seg = [], 0.0
@@ -1006,14 +1353,15 @@ def planear_serie(datos, minimo, formatos, max_por=2, escenas=False, objetivo=35
                 "productos": [p for p in dict.fromkeys(x["producto"] for x in elegidos) if p],
                 "segundos_material": round(seg, 1), "objetivo": objetivo, "escenas": bool(escenas)}, seg
 
+    orden = [fk for fk in PRIORIDAD_PLAN if fk in formatos] + [fk for fk in formatos if fk not in PRIORIDAD_PLAN]
     for ronda in range(max_por):
-        for fk in formatos:
+        for fk in orden:
             f = FORMATOS.get(fk)
             if not f:
                 continue
             # el educativo puede volver a usar tomas de los otros reels del mismo producto: cuenta otra historia
             libres = [x for x in info if x["archivo"] not in (usados_edu if f.get("reusa") else usados)]
-            nucleo = [x for x in libres if x["tipo"] in f["nucleo"]]
+            nucleo = [x for x in libres if sirve(x, f["nucleo"])]
             if not nucleo:
                 if ronda == 0:
                     avisos.append(f"{f['titulo']}: no hay tomas de {' / '.join(TIPOS_CORTO[t] for t in f['nucleo'])}. "
@@ -1024,7 +1372,7 @@ def planear_serie(datos, minimo, formatos, max_por=2, escenas=False, objetivo=35
                 for prod in dict.fromkeys(x["producto"] for x in nucleo):
                     ya = usados_edu if f.get("reusa") else usados
                     nuc = [x for x in nucleo if x["producto"] == prod and x["archivo"] not in ya]
-                    apo = [x for x in libres if x["tipo"] in f["apoyo"] and x["producto"] == prod
+                    apo = [x for x in libres if sirve(x, f["apoyo"]) and x["producto"] == prod
                            and x["archivo"] not in ya and x not in nuc]
                     plan, seg = armar_plan(fk, f, nuc, apo, prod)
                     if plan:
@@ -1033,7 +1381,7 @@ def planear_serie(datos, minimo, formatos, max_por=2, escenas=False, objetivo=35
                         avisos.append(f"{f['titulo']} {prod or '(sin producto)'}: solo hay {seg:.0f} s de tomas "
                                       f"buenas (mínimo {minimo_real} s); no lo armo para que no salga corto.")
             else:
-                apo = [x for x in libres if x["tipo"] in f["apoyo"]]
+                apo = [x for x in libres if sirve(x, f["apoyo"])]
                 plan, seg = armar_plan(fk, f, nucleo, apo, None)
                 if plan:
                     planes.append(plan)
@@ -1129,7 +1477,7 @@ def chequeos(sel, datos, voz=True):
         probs.append(f"Dura {dur:.0f} s: muy corto para enganchar (apunta a {lo}-{hi} s)."); graves += 2
     elif dur > tope:
         probs.append(f"Dura {dur:.0f} s: largo; recorta a {lo}-{hi} s."); graves += 1
-    vistos, prod_seg, fotos = set(), 0.0, 0.0
+    vistos, tramos, prod_seg, fotos = set(), [], 0.0, 0.0
     for i, c in enumerate(sel["clips"]):
         if es_escena(c):
             continue
@@ -1143,6 +1491,12 @@ def chequeos(sel, datos, voz=True):
         clave = (c["archivo"], round(a))
         if clave in vistos:
             probs.append(f"Clip {i}: repite un tramo ya usado."); graves += 1
+        for arc, aa, bb, j in tramos:  # dos clips del mismo archivo que se pisan (p. ej. 2-8 s y 5-11 s): plano repetido
+            solapa = min(b, bb) - max(a, aa)
+            if arc == c["archivo"] and solapa > 0.5:
+                probs.append(f"Clip {i}: repite {solapa:.1f} s del tramo del clip {j} (mismo archivo)."); graves += 1
+                break
+        tramos.append((c["archivo"], a, b, i))
         vistos.add(clave)
         if c.get("foto"):
             fotos += c["segundos"]
@@ -1764,9 +2118,13 @@ def linea_tiempo(carpeta, sel, nombre, cfg, tts=None):
         overlays.append({"png": png, "inicio": start, "dur": dur, "pista": pista})
 
     # Gancho (primer clip), chip de cada paso (primer clip del paso) y CTA (último tramo de video real)
+    fin_gancho = 0.0
     if origen and not es_escena(sel["clips"][0]):
         png_gancho(sel["gancho"], sel.get("promesa", ""), g := os.path.join(out, "gancho.png"))
-        overlay(g, 0, min(4.0, clips[origen[0][0]]["segundos"]), "gancho")
+        # La tarjeta del gancho es la portada: se lee mínimo 2,5 s aunque el primer clip sea más corto (había un
+        # gancho de 1,1 s y la tarjeta desaparecía antes de poder leerla).
+        fin_gancho = min(t, max(2.5, clips[origen[0][0]]["segundos"]))
+        overlay(g, 0, min(4.0, fin_gancho), "gancho")
     cues, paso_visto = [], set()
     for i, c in enumerate(sel["clips"]):
         p = c.get("paso", "")
@@ -1776,8 +2134,9 @@ def linea_tiempo(carpeta, sel, nombre, cfg, tts=None):
             if not es_escena(c):
                 num = p if sel.get("formato") == "asi_compras" else str(len(paso_visto))
                 titulo = re.sub(r"^Dato \d+$", f"Dato {num}", fmt["pasos"][p])
-                png_paso(num, titulo, png := os.path.join(out, f"paso{p}.png"), fmt["kicker"])
-                overlay(png, inicio[k], min(3.5, clips[k]["segundos"]))
+                if inicio[k] >= fin_gancho - 0.2:  # dos tarjetas encima no: si aún está el gancho, ese chip no sale
+                    png_paso(num, titulo, png := os.path.join(out, f"paso{p}.png"), fmt["kicker"])
+                    overlay(png, inicio[k], min(3.5, clips[k]["segundos"]))
             cues.append(inicio[k])
     # CTA: nunca encima de una escena (taparía su texto). Si el reel cierra con la escena «cta», ella ya es el cierre;
     # si cierra con otra escena, la tarjeta va al final del último clip de video real (si no hay, no va).

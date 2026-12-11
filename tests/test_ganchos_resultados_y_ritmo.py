@@ -153,4 +153,4 @@ def test_linea_tiempo_con_ritmo_parte_el_clip_y_remapea(tmp_path):
         dueño = [c for c in tramos if c["inicio"] - 1e-3 <= s["inicio"] < c["inicio"] + c["segundos"]]
         assert dueño and s["inicio"] + s["dur"] <= dueño[0]["inicio"] + dueño[0]["segundos"] + 0.2, s
     g = next(o for o in plan["overlays"] if o["pista"] == "gancho")
-    assert g["dur"] <= tramos[0]["segundos"]
+    assert g["dur"] == 2.5  # la tarjeta del gancho se lee mínimo 2,5 s, aunque el primer tramo tras el salto dure 1,66 s
