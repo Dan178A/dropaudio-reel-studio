@@ -191,6 +191,38 @@ def _limpio(x):
     return int(x) if float(x).is_integer() else x
 
 
+_COLOCA = {"de", "del", "la", "el", "los", "las", "en", "con", "al", "para", "por", "un", "una", "a", "y", "o", "e", "u"}
+
+
+def _recortar(v, maximo):
+    """Hasta `maximo` letras sin partir una palabra ni dejar una frase a medias. Primero se queda con la última
+    frase completa que cabe («…antes de pagar. Te ase» -> «…antes de pagar.»); si eso dejara menos de la mitad,
+    se corta por palabra y se quita lo que quedara colgando: una preposición o una cola con conjunción
+    («…entrega en moto y 7 días de» -> «…entrega en moto»). El corte por letra dejaba «Te asesoramos g»."""
+    if len(v) <= maximo:
+        return v
+    frases = list(re.finditer(r"[.!?…:]", v[:maximo]))
+    if frases and frases[-1].end() >= maximo / 2:
+        return v[:frases[-1].end()].rstrip(" ,;:–—")
+    corte = v[:maximo]
+    if v[maximo:maximo + 1] not in ("", " "):  # el máximo cae dentro de una palabra: hasta la palabra anterior
+        pos = corte.rfind(" ")
+        corte = corte[:pos] if pos > 0 else corte
+    partes = corte.split(" ")
+
+    def sin_cola():  # lo que cuelga al final no dice nada: «y 7 días de», «para la»
+        while len(partes) > 1 and partes[-1].lower().strip(",;:") in _COLOCA:
+            partes.pop()
+
+    sin_cola()
+    for n in (3, 2):
+        if len(partes) > n and partes[-n].lower() in ("y", "o", "e", "u") and len(" ".join(partes[:-n])) >= maximo / 2:
+            del partes[-n:]
+            break
+    sin_cola()
+    return " ".join(partes).rstrip(" ,;:–—")
+
+
 def validar_escena(tipo, datos, catalogo_precios):
     """Datos limpios listos para `render`, o None si la escena no es válida."""
     cat = catalogo().get(tipo) if isinstance(tipo, str) else None
@@ -206,7 +238,7 @@ def validar_escena(tipo, datos, catalogo_precios):
                 return None
             v = v.strip()
             if cfg.get("max"):
-                v = v[:cfg["max"]].rstrip()
+                v = _recortar(v, cfg["max"])
             if not v:
                 return None
             out[var] = v

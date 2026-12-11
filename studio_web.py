@@ -39,6 +39,20 @@ CFG = {"carpeta": rutas.videos_defecto(), "vision": "gemma3:4b", "jev": "nimble:
        "ritmo": True}
 if os.path.exists(CFG_FILE):
     CFG.update(json.load(open(CFG_FILE, encoding="utf-8")))
+# Formatos añadidos en versiones posteriores a una configuración ya guardada: entran activados una sola vez.
+FORMATOS_NUEVOS = ["reacciones"]
+
+
+def activar_formatos_nuevos():
+    """La lista de formatos guardada es anterior a FORMATOS_NUEVOS y no los conoce. Sin esto, un equipo con
+    configuración vieja nunca arma «Reacciones reales» (el formato que mejor funciona) aunque el material sea justo
+    ese. Se activan una sola vez; desactivarlos después en la interfaz se respeta. -> cuántos entraron."""
+    if CFG.get("formatos_vistos") or not isinstance(CFG.get("formatos"), list):
+        return 0
+    nuevos = [f for f in FORMATOS_NUEVOS if f not in CFG["formatos"]]
+    CFG["formatos"].extend(nuevos)
+    CFG["formatos_vistos"] = True
+    return len(nuevos)
 
 
 def productos_tienda():
@@ -63,7 +77,8 @@ def importar_productos(actualizar_precios=False):
     return nuevos, cambiados
 
 
-if importar_productos()[0]:  # la primera vez (o si la tienda tiene modelos nuevos) se cargan solos
+_nuevos_prod, _nuevos_fmt = importar_productos()[0], activar_formatos_nuevos()
+if _nuevos_prod or _nuevos_fmt:  # la primera vez (o si la tienda tiene modelos nuevos, o entró un formato nuevo) se guarda
     json.dump(CFG, open(CFG_FILE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
 LOCK = threading.Lock()
@@ -198,7 +213,12 @@ def chequear_update():
 def t_analizar():
     datos = core.analizar(CFG["carpeta"], CFG, evento, CFG.get("rehacer"))
     n = sum(len(d["tomas"]) for d in datos.values())
-    return f"Análisis listo: {len(datos)} archivos y {n} tomas revisadas."
+    faltan = [a["archivo"] for a in lista_archivos() if a["archivo"] not in datos]
+    if not datos and faltan:  # todo el lote falló: no decir «Análisis listo: 0 archivos»
+        raise RuntimeError(f"No se pudo analizar ningún archivo ({len(faltan)} con error); el motivo de cada uno está en el "
+                           f"Registro. Arreglado eso, vuelve a pulsar Analizar.")
+    return (f"Análisis listo: {len(datos)} archivos y {n} tomas revisadas."
+            + (f" · {len(faltan)} sin analizar por error (mira el Registro)" if faltan else ""))
 
 
 def cfg_guion():
